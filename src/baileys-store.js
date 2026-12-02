@@ -41,12 +41,46 @@ export class BaileysStore {
     if(!raw?.message?.deviceSentMessage)return raw;
     return projectAuthenticatedSelfMessage(raw,this.selfJids());
   }
+  // Reciprocal mappings from the account's already authenticated transport.
+  // Read only; do not rewrite any credentials, keys or message records.
+  authenticatedPair(peer){
+    if(this.db.prepare('SELECT value FROM config WHERE key=?').get('portal:'+this.account)?.value==='cubamax-corporate')return null;
+    const normalized=normalizedPrivateJid(peer);
+    if(!normalized)return null;
+    const [user,server]=normalized.split('@');
+    try{
+      const pn=server==='lid'?this.authValue('lid-mapping',user+'_reverse'):user;
+      const lid=server==='lid'?user:this.authValue('lid-mapping',user);
+      if(typeof pn!=='string'||typeof lid!=='string'||!/^[1-9]\d{7,14}$/.test(pn)||!/^\d+$/.test(lid))return null;
+      if(this.authValue('lid-mapping',pn)!==lid||this.authValue('lid-mapping',lid+'_reverse')!==pn)return null;
+      const pair={pn:pn+'@s.whatsapp.net',lid:lid+'@lid'};
+      const own=this.selfJids();
+      if((own.includes(pair.pn)||own.includes(pair.lid))&&!(own.includes(pair.pn)&&own.includes(pair.lid)))return null;
+      return pair;
+    }catch{return null;}
+  }
+  authenticatedMappings(){
+    if(this.db.prepare('SELECT value FROM config WHERE key=?').get('portal:'+this.account)?.value==='cubamax-corporate')return [];
+    const rows=this.db.prepare("SELECT id,value FROM baileys_auth WHERE account=? AND kind='lid-mapping'").all(this.account);
+    const entries=new Map();
+    for(const row of rows)try{const value=decode(row.value);if(typeof value==='string')entries.set(row.id,value);}catch{}
+    const own=this.selfJids(),pairs=[];
+    for(const [pn,lid] of entries){
+      if(!/^[1-9]\d{7,14}$/.test(pn)||!/^\d+$/.test(lid)||entries.get(lid+'_reverse')!==pn)continue;
+      const p=pn+'@s.whatsapp.net',l=lid+'@lid';
+      if((own.includes(p)||own.includes(l))&&!(own.includes(p)&&own.includes(l)))continue;
+      pairs.push({pn:p,lid:l});
+    }
+    return pairs;
+  }
   peers(peer){
     if(!/^\d+@(s\.whatsapp\.net|lid)$/.test(peer))return [peer];
     const own=this.selfJids();
     // Use only independently authenticated self aliases: a stale or
     // incorrect mapping must never drag a different contact into self-chat.
     if(own.includes(peer)&&own.length>1)return [...new Set([peer,...own])];
+    const verified=this.authenticatedPair(peer);
+    if(verified)return [...new Set([peer,verified.pn,verified.lid])];
     const result=new Set([peer]),pn=this.get('mapping',peer);
     // With no authenticated LID yet, retain the prior mapping behavior.
     // Once the current LID is authenticated, exclude it from other chats.
