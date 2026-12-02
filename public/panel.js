@@ -398,6 +398,9 @@
  $('composer').onsubmit=async event=>{event.preventDefault();const text=$('message').value.trim();if(!text||!state.chat||state.chat.group)return;if(!confirm('¿Enviar este mensaje a '+state.chat.name+' desde +'+state.account.phone+'?\n\n'+text))return;const request=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');const epoch=state.epoch,account=state.account.id,peer=state.chat.peer;$('send').disabled=true;try{await api('send',{account,peer,text,request});if(state.epoch===epoch){if($('message').value.trim()===text)$('message').value='';await messages();}}catch(e){notice(e.message);}finally{$('send').disabled=false;}};
  $('back-accounts').onclick=()=>{pauseAutoChats();view('accounts');reportFocus(true);};$('back-chats').onclick=()=>{view('chats');reportFocus(true);detailsRefreshAt=0;resumeAutoChats(450);};$('logout').onclick=async()=>{try{await api('logout',{});}finally{locked('Sesión cerrada. Abre otro acceso desde Telegram cuando quieras volver.');}};
  async function start(){try{const token=location.hash.slice(1);if(token){history.replaceState(null,'',location.pathname+location.search);$('login-status').textContent='Comprobando tu acceso…';await api('login',{token});}state.me=await api('me');csrf=state.me.csrf;$('editor-link').hidden=state.me.role!=='admin';$('user-name').textContent=state.me.name+(state.me.role==='admin'?' · Administrador':'');$('login').hidden=true;$('workspace').hidden=false;view('accounts');await accounts().catch(e=>notice(e.message));}catch(e){if(e.status===401&&!location.hash){location.replace('/acceso?next=%2Fpanel');return;}locked(e.message);}}
+ // Poll only the open WhatsApp conversation or gallery independently of the account directory.
+ function refreshOpenThread(){if(state.me&&!document.hidden&&state.chat&&state.account?.privateOnly!==false&&document.body.dataset.view==='thread')void messages().catch(error=>notice(error.message));}
+ setInterval(refreshOpenThread,3000);
  setInterval(async()=>{
   if(!state.me||document.hidden||refreshBusy)return;
   refreshBusy=true;reportFocus();
@@ -405,18 +408,18 @@
    // Keep the active conversation responsive. Do not keep reloading the
    // entire chat directory while a conversation or gallery is open.
    const screen=document.body.dataset.view;
-   if(state.chat&&screen==='thread')await messages();
+   if(state.chat&&screen==='thread'&&state.account?.privateOnly===false)await messages();
    // Do not collapse pages that the user has already expanded with Cargar más.
    if(state.account&&screen==='chats'&&state.chatsNext==null&&$('chats').querySelectorAll('.chat-item').length<=50&&Date.now()-lastChatsAt>=30000)await chats();
    if(Date.now()-lastAccountsAt>=30000)await accounts();
    if(state.account&&screen==='chats')await refreshLoadedChatDetails();
   }catch(e){notice(e.message);}finally{refreshBusy=false;}
  },10000);
- window.addEventListener('online',()=>{if(state.me){reportFocus(true);accounts().catch(e=>notice(e.message));resumeAutoChats(450);}});
+ window.addEventListener('online',()=>{if(state.me){reportFocus(true);refreshOpenThread();accounts().catch(e=>notice(e.message));resumeAutoChats(450);}});
  document.addEventListener('visibilitychange',()=>{
   if(!state.me)return;
   reportFocus(true);
   if(document.hidden)pauseAutoChats();
-  else{detailsRefreshAt=0;accounts().catch(e=>notice(e.message));resumeAutoChats(450);}
+  else{detailsRefreshAt=0;refreshOpenThread();accounts().catch(e=>notice(e.message));resumeAutoChats(450);}
  });start();
 })();
