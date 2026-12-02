@@ -177,7 +177,7 @@ export class Accounts {
     const recoverOrFail=error=>{
       if(this.live.get(id)!==entry||this.stopping)return;
       if(client.retryTransientTransport?.(error))return;
-      this.connectionFailed(id,entry,error).catch(()=>{});
+      return this.connectionFailed(id,entry,error).catch(()=>{});
     };
     client.on('transport_error',recoverOrFail);
     client.on('sync_error',(error,count)=>{
