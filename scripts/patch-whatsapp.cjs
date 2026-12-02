@@ -79,7 +79,30 @@ function patchBaileysMedia(source){
   source=source.replace(fetchOptions,(_m,head,end)=>head+', signal: options.signal ?? AbortSignal.timeout(180000)'+end);
   return "import { pipeline as waMediaPipeline } from 'node:stream';\n"+source;
 }
-module.exports={patch,patchBaileysMedia};
+// Native RC14 transport compatibility (#2858/#2883, #2954/#2926).
+// No modifications to authentication, authorization or account records.
+function replaceUnique(source,target,replacement,label){
+ const matches=typeof target==='string'?source.split(target).length-1:[...source.matchAll(new RegExp(target.source,'g'))].length;
+ if(matches!==1)throw Error('Unexpected pinned Baileys target: '+label+' ('+matches+')');
+ return source.replace(target,replacement);
+}
+function patchBaileysReceive(source){
+ if(source.includes('WA_NATIVE_STATUS_ACK_V1'))return source;
+ source=replaceUnique(source,'const offlineNodeProcessor = makeOfflineNodeProcessor(',()=>"// WA_NATIVE_STATUS_ACK_V1\n    const handleStatus = async (node) => {\n        try { await sendMessageAck(node); }\n        catch (error) { onUnexpectedError(error, 'acking status stanza'); }\n    };\n    const offlineNodeProcessor = makeOfflineNodeProcessor(",'status handler');
+ source=replaceUnique(source,/(\['notification',\s*handleNotification\])/,(_m,entry)=>entry+", ['status', handleStatus]",'offline status map');
+ source=replaceUnique(source,/ws\.on\('CB:message',/,()=>"ws.on('CB:status', async (node) => {\n        await processNode('status', node, 'acking status stanza', handleStatus);\n    });\n    ws.on('CB:message',",'status callback');
+ return source;
+}
+function patchBaileysSocket(source){
+ if(source.includes('WA_NATIVE_OFFLINE_BATCH_V1'))return source;
+ const helper="// WA_NATIVE_OFFLINE_BATCH_V1\n    let waCatchupActive = false, waCatchupTimer = null, waCatchupInFlight = false;\n    let waCatchupFrames = 0, waCatchupStalls = 0;\n    const waStopCatchup = () => {\n        waCatchupActive = false;\n        clearTimeout(waCatchupTimer);\n        waCatchupTimer = null;\n    };\n    const waScheduleCatchup = (delay = 10000) => {\n        if (!waCatchupActive || closed || waCatchupInFlight || !ws.isOpen) return;\n        clearTimeout(waCatchupTimer);\n        waCatchupTimer = setTimeout(() => {\n            waCatchupTimer = null;\n            void waRequestCatchup();\n        }, delay);\n        waCatchupTimer.unref?.();\n    };\n    const waRequestCatchup = async () => {\n        if (!waCatchupActive || closed || waCatchupInFlight || !ws.isOpen) return;\n        waCatchupInFlight = true;\n        waCatchupFrames = 0;\n        waCatchupStalls++;\n        try {\n            await sendNode({tag:'ib',attrs:{},content:[{tag:'offline_batch',attrs:{count:'100'}}]});\n        } catch (error) {\n            onUnexpectedError(error, 'requesting pending offline notifications');\n        } finally {\n            waCatchupInFlight = false;\n            if (waCatchupActive && !closed && ws.isOpen) {\n                waScheduleCatchup(waCatchupFrames >= 100 ? 1000 : Math.min(60000, 10000 * Math.max(1, waCatchupStalls)));\n            }\n        }\n    };\n    ws.on('frame', frame => {\n        if (!waCatchupActive || closed || frame?.attrs?.offline === undefined) return;\n        waCatchupStalls = 0;\n        if (++waCatchupFrames >= 100) waScheduleCatchup(1000);\n    });\n    ws.on('CB:ib,,offline_preview', async (node) => {\n        if (closed || !ws.isOpen) return;\n        if (waCatchupActive) { if (!waCatchupTimer && !waCatchupInFlight) waScheduleCatchup(); return; }\n        waCatchupActive = true;\n        waCatchupFrames = 0;\n        waCatchupStalls = 0;\n        await waRequestCatchup();\n    });";
+ source=replaceUnique(source,/ws\.on\('CB:ib,,offline_preview',\s*async\s*\(node\)\s*=>\s*\{[\s\S]*?await sendNode\(\{[\s\S]*?tag:\s*'offline_batch'[\s\S]*?\}\);?\s*\}\);?/,()=>helper,'offline preview handler');
+ source=replaceUnique(source,/ws\.on\('CB:ib,,offline',\s*\(node\)\s*=>\s*\{/,match=>match+'\n        waStopCatchup();','offline completion');
+ source=replaceUnique(source,/clearInterval\(keepAliveReq\);?/,match=>match+'\n        waStopCatchup();','socket shutdown');
+ return source;
+}
+
+module.exports={patch,patchBaileysMedia,patchBaileysReceive,patchBaileysSocket};
 if(require.main===module){
   const version=require('whatsapp-web.js/package.json').version;if(version!=='1.34.7')throw Error('Review compatibility bridge before changing library version.');
   const file=require.resolve('whatsapp-web.js/src/util/Injected/Utils.js');
@@ -99,5 +122,10 @@ if(require.main===module){
   const baileysMedia=path.join(baileysLib,'Utils','messages-media.js');
   const mediaSource=readFileSync(baileysMedia,'utf8'),mediaPatched=patchBaileysMedia(mediaSource);
   if(mediaSource!==mediaPatched)writeFileSync(baileysMedia,mediaPatched);
+  for(const [relative,patcher] of [['Socket/messages-recv.js',patchBaileysReceive],['Socket/socket.js',patchBaileysSocket]]){
+    const file=path.join(baileysLib,relative),original=readFileSync(file,'utf8'),patched=patcher(original);
+    if(original!==patched)writeFileSync(file,patched);
+  }
+  console.log('WHATSAPP: native status acknowledgement and pending queue bridges verified');
   console.log('WHATSAPP: identifier and media compatibility bridges verified');
 }
