@@ -311,3 +311,49 @@ test('WhatsApp and Cubamax both filter groups while keeping independent reconnec
  assert.deepEqual(options.find(x=>x.id===a.id),{id:a.id,privateChatsOnly:true,persistentRecovery:true});
  assert.deepEqual(options.find(x=>x.id===corporate.id),{id:corporate.id,privateChatsOnly:true,persistentRecovery:false});
 });
+
+
+test('authorized recovery isolates one bad history item and keeps live messages flowing',async t=>{
+ const {store,a}=setup(t),auth=new BaileysStore(store,a.id),creds=auth.auth();
+ creds.state.creds.registered=true;creds.saveCreds();store.update(a.id,'status','connected');
+ const fake=socketFactory(),client=new BaileysClient({store,id:a.id,phone:a.phone,galleryOnly:false,persistentRecovery:true,socketFactory:fake.make});
+ t.after(()=>client.destroy());await client.initialize();
+ const original=client.saveMessage.bind(client);client.saveMessage=(m,opts)=>{if(m?.key?.id==='bad')throw new Error('Malformed item');return original(m,opts);};
+ let errors=0,transport=0;client.on('sync_error',(_,count)=>errors+=count);client.on('transport_error',()=>transport++);
+ await fake.sockets[0].batch({'messaging-history.set':{messages:[raw('bad'),raw('historical')]},'messages.upsert':{type:'notify',messages:[raw('live')]}});
+ assert.equal(errors,1);assert.equal(transport,0);assert.equal(auth.registered(),true);assert.equal(fake.sockets[0].ended,undefined);
+ const messages=await (await client.getChatById('12025550124@c.us')).fetchMessages();
+ assert.equal(messages.length,2);
+});
+
+test('confirmed WhatsApp transport watchdog ignores quiet open sockets and retries explicit network faults only',async t=>{
+ const {store,a}=setup(t),auth=new BaileysStore(store,a.id),creds=auth.auth();
+ creds.state.creds.registered=true;creds.saveCreds();store.update(a.id,'status','connected');
+ const fake=socketFactory(),client=new BaileysClient({store,id:a.id,phone:a.phone,persistentRecovery:true,socketFactory:fake.make});
+ t.after(()=>client.destroy());await client.initialize();await client.onConnection({connection:'open'},client.generation);
+ const sock=fake.sockets[0];sock.ws={isClosed:false,isClosing:false,isOpen:true};
+ assert.equal(client.checkTransport(),false);assert.equal(client.checkTransport(),false);assert.equal(client.retryTimer,null);
+ for(const statusCode of [401,403,429,440])assert.equal(client.retryTransientTransport({output:{statusCode}}),false);
+ sock.ws={isClosed:true,isClosing:false,isOpen:false};
+ assert.equal(client.checkTransport(),false);assert.equal(client.checkTransport(),true);
+ const timer=client.retryTimer;assert.ok(timer);assert.equal(client.retryTransientTransport({code:'ECONNRESET'}),true);assert.equal(client.retryTimer,timer);
+ assert.equal(auth.registered(),true);assert.equal(sock.loggedOut,undefined);
+});
+
+test('media acquisition timeout releases a stalled download without touching authorization',async t=>{
+ const {dir,store,a}=setup(t),auth=new BaileysStore(store,a.id),creds=auth.auth();
+ creds.state.creds.registered=true;creds.saveCreds();store.update(a.id,'status','connected');
+ const fake=socketFactory(),client=new BaileysClient({store,id:a.id,phone:a.phone,persistentRecovery:true,socketFactory:fake.make,mediaDownloader:()=>new Promise(()=>{})});
+ t.after(()=>client.destroy());await client.initialize();
+ await assert.rejects(client.downloadMediaFile(raw('slow',{message:{imageMessage:{fileLength:5}}}),dir+'/slow.part',1024,20),{code:'WA_MEDIA_TIMEOUT'});
+ assert.equal(auth.registered(),true);assert.equal(fake.sockets[0].loggedOut,undefined);
+});
+
+test('restore identity mismatch keeps previously confirmed session but refuses to expose it',async t=>{
+ const {dir,store,a}=setup(t),auth=new BaileysStore(store,a.id),creds=auth.auth();
+ creds.state.creds.registered=true;creds.saveCreds();store.update(a.id,'status','connected');
+ const manager=new Accounts(store,dir,async()=>{}),fake=socketFactory();t.after(()=>manager.close(a.id));
+ const entry=await manager.startBaileys(a.id,false,options=>new BaileysClient({...options,socketFactory:fake.make}));await entry.initializing;
+ entry.client.info={wid:{user:'12025550199'}};await manager.connected(a.id,entry);
+ assert.equal(entry.ready,false);assert.equal(store.account(a.id).consent,1);assert.equal(store.account(a.id).status,'auth_failure');assert.equal(auth.registered(),true);assert.equal(fake.sockets[0].loggedOut,undefined);
+});
