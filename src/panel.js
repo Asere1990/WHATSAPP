@@ -1,7 +1,7 @@
 import {PanelProfiles} from './panel-profiles.js';
 import {PanelChatList} from './panel-chat-list.js';
 import {createReadStream,statSync} from 'node:fs';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {PageStudio} from './page-studio.js';
 import {VisualEditor} from './visual-editor.js';
 import {recognizePopupText} from './popup-ocr.js';
@@ -50,7 +50,7 @@ const privateRevalidation=(req,headers,identity)=>{
 };
 const internalId=value=>{if(typeof value!=='string'||value.length>2000||!/^[\w-]+$/.test(value))fail(400,'Archivo no válido.');return Buffer.from(value,'base64url').toString();};
 export class WebPanel{
- constructor(store,accounts,telegram,options){this.store=store;this.accounts=accounts;this.telegram=telegram;this.options=options;this.access=new PanelAccess(store,id=>telegram.admins().has(String(id))?'admin':telegram.permissions().has(String(id))?'operator':null,telegram.permissionFile?.path);this.media=new Map();this.downloads=new Map();this.rates=new Map();this.receiveReads=new Map();this.archive=accounts.archive||null;this.profiles=new PanelProfiles(store,accounts);this.chatList=new PanelChatList(store,this.profiles,{visibleFilter:visibleChatFilter,privateOnly:id=>this.store.config()['portal:'+id]!=='cubamax-corporate',revision:id=>{const c=this.accounts.live.get(id)?.client;return c?.persistentRecovery?String(c.generation)+':'+String(c.chatRevision||0):null;}});this.focus=new PanelFocus(accounts);this.editor=new VisualEditor(store,options.dir||accounts.dir||"./data");this.studio=new PageStudio(this);}
+ constructor(store,accounts,telegram,options){this.store=store;this.accounts=accounts;this.telegram=telegram;this.options=options;this.access=new PanelAccess(store,id=>telegram.admins().has(String(id))?'admin':telegram.permissions().has(String(id))?'operator':null,telegram.permissionFile?.path);this.media=new Map();this.downloads=new Map();this.rates=new Map();this.receiveReads=new Map();this.threadSnapshots=new Map();this.archive=accounts.archive||null;this.profiles=new PanelProfiles(store,accounts);this.chatList=new PanelChatList(store,this.profiles,{visibleFilter:visibleChatFilter,privateOnly:id=>this.store.config()['portal:'+id]!=='cubamax-corporate',revision:id=>{const c=this.accounts.live.get(id)?.client;return c?.persistentRecovery?String(c.generation)+':'+String(c.chatRevision||0):null;}});this.focus=new PanelFocus(accounts);this.editor=new VisualEditor(store,options.dir||accounts.dir||"./data");this.studio=new PageStudio(this);}
  role(actor){return this.access.role(String(actor));}
  operatorText(key,values={}){return renderTelegramUserCopy(this.store,key,values);}
  referral(req){return this.access.referral(cookie(req,'wa_referral'));}
@@ -111,20 +111,101 @@ export class WebPanel{
  account(actor,id){if(!/^[a-f0-9]{16}$/.test(id||'')||!this.access.allowed(actor,id))fail(404,'Cuenta no disponible.');return this.store.account(id);}
  storage(actor,id){this.account(actor,id);return new BaileysStore(this.store,id);}
  message(actor,id,encoded){const db=this.storage(actor,id),key=internalId(encoded),raw=db.projectSelfMessage(db.get('message',key));if(!raw||!peerOK(toJid(raw.key?.remoteJid)))fail(404,'Archivo no disponible.');const d=describe(raw);if(d.ephemeral||d.viewOnce)fail(404,'Contenido protegido no disponible.');return {db,raw,d,key};}
- messages(actor,id,peer,before,media=false){
+ panelMessage(db,entry,filter,archived){
+  const raw=db.projectSelfMessage(db.get('message',entry.id));if(!raw)return null;
+  const d=describe(raw);if(d.ephemeral||d.viewOnce||(filter.self&&d.type==='system'))return null;
+  return {id:publicId(entry.id),logicalId:JSON.stringify([raw.key.id,!!raw.key.fromMe]),timestamp:Number(raw.messageTimestamp)||0,fromMe:!!raw.key.fromMe,sender:String(raw.pushName||raw.key.participant?.split('@')[0]||''),type:d.type,text:String(d.body).slice(0,16000),media:!!d.media,name:String(d.media?.fileName||d.type).slice(0,150),mime:String(d.media?.mimetype||''),size:Number(d.media?.fileLength)||0,thumbnail:!!d.media?.jpegThumbnail,archived:!!d.media&&archived.has(entry.id),duration:Number(d.media?.seconds)||0,waveform:d.media?.waveform?Array.from(typeof d.media.waveform==='string'?Buffer.from(d.media.waveform,'base64'):Buffer.from(d.media.waveform)).slice(0,64):[],status:Number(raw.status)||0};
+ }
+ // Read-only synchronization: SQLite remains the source of truth.
+ // Cursors contain no text or media and live only in this bounded process cache.
+ threadSnapshot(token,scope,now){
+  if(typeof token!=='string'||token.length>80)return null;
+  const saved=this.threadSnapshots.get(token);
+  return saved&&saved.scope===scope&&saved.expires>now?saved:null;
+ }
+ rememberThread(scope,head,entries,checkedAt,statsAt,now){
+  const token=randomUUID();
+  for(const [key,snapshot]of this.threadSnapshots)if(snapshot.expires<=now)this.threadSnapshots.delete(key);
+  // A lost HTTP response must not advance the caller's old cursor.
+  // Retain immutable snapshots briefly so a repeated request is safe.
+  this.threadSnapshots.set(token,{scope,head:[...head],entries:new Map(entries),checkedAt,statsAt,expires:now+300000});
+  while(this.threadSnapshots.size>256)this.threadSnapshots.delete(this.threadSnapshots.keys().next().value);
+  return token;
+ }
+ messages(actor,id,peer,before,media=false,sync=null){
   const db=this.storage(actor,id);if(!peerOK(peer))fail(400,'Conversación no válida.');let at=Number.MAX_SAFE_INTEGER,row=Number.MAX_SAFE_INTEGER;
   if(before){try{[at,row]=JSON.parse(Buffer.from(before,'base64url').toString());}catch{fail(400,'Página no válida.');}if(!Number.isSafeInteger(at)||!Number.isSafeInteger(row))fail(400,'Página no válida.');}
   const peers=db.peers(peer),filter=visibleChatFilter(db,peer,media);
-  const rows=this.store.db.prepare("SELECT rowid,id,timestamp FROM baileys_data WHERE account=? AND kind='message' AND peer IN ("+peers.map(()=>'?').join(',')+") AND (timestamp<? OR (timestamp=? AND rowid<?))"+filter.sql+' ORDER BY timestamp DESC,rowid DESC LIMIT 61').all(id,...peers,at,at,row,...filter.params),page=rows.slice(0,60),items=[];
-  const archived=new Set();
-  if(page.length&&this.archive?.allowed(id)){
-   const keys=page.map(entry=>entry.id);
-   for(const row of this.store.db.prepare("SELECT message FROM offline_media WHERE account=? AND status='ready' AND message IN ("+keys.map(()=>'?').join(',')+")").all(id,...keys))archived.add(row.message);
+  const archiveAllowed=!!this.archive?.allowed(id),now=Date.now(),incremental=sync!==null;
+  const scope=JSON.stringify([String(actor),id,peer,media,[...peers].sort(),filter.self,filter.params,archiveAllowed]);
+  let previous=incremental?this.threadSnapshot(sync,scope,now):null;
+  const rows=this.store.db.prepare("SELECT rowid,id,timestamp FROM baileys_data WHERE account=? AND kind='message' AND peer IN ("+peers.map(()=>'?').join(',')+") AND (timestamp<? OR (timestamp=? AND rowid<?))"+filter.sql+' ORDER BY timestamp DESC,rowid DESC LIMIT 61').all(id,...peers,at,at,row,...filter.params);
+  const page=rows.slice(0,60),headIds=page.map(r=>r.id),headSet=new Set(headIds);
+  // If a client was away long enough for an entire page to advance, start
+  // from the latest complete page. Older records still remain on disk.
+  const gap=!before&&previous&&previous.head.length>0&&page.length===60&&!previous.head.some(key=>headSet.has(key));
+  const reset=!!(incremental&&!before&&sync&&(!previous||gap));
+  if(gap)previous=null;
+  const candidates=new Map(page.map(entry=>[entry.id,entry]));
+  if(previous&&!before){
+   const missing=[...previous.entries.keys()].filter(key=>!candidates.has(key));
+   // Check known rows outside the newest page. Falling off the page is not
+   // a deletion; actual deletion/visibility changes must be reflected.
+   if(missing.length){
+    const retained=this.store.db.prepare("SELECT rowid,id,timestamp FROM baileys_data WHERE account=? AND kind='message' AND peer IN ("+peers.map(()=>'?').join(',')+") AND id IN ("+missing.map(()=>'?').join(',')+")"+filter.sql).all(id,...peers,...missing,...filter.params);
+    for(const entry of retained)candidates.set(entry.id,entry);
+   }
   }
-  for(const entry of page){const raw=db.projectSelfMessage(db.get('message',entry.id)),d=describe(raw);if(d.ephemeral||d.viewOnce||(filter.self&&d.type==='system'))continue;items.push({id:publicId(entry.id),logicalId:JSON.stringify([raw.key.id,!!raw.key.fromMe]),timestamp:Number(raw.messageTimestamp)||0,fromMe:!!raw.key.fromMe,sender:String(raw.pushName||raw.key.participant?.split('@')[0]||''),type:d.type,text:String(d.body).slice(0,16000),media:!!d.media,name:String(d.media?.fileName||d.type).slice(0,150),mime:String(d.media?.mimetype||''),size:Number(d.media?.fileLength)||0,thumbnail:!!d.media?.jpegThumbnail,archived:!!d.media&&archived.has(entry.id),duration:Number(d.media?.seconds)||0,waveform:d.media?.waveform?Array.from(typeof d.media.waveform==='string'?Buffer.from(d.media.waveform,'base64'):Buffer.from(d.media.waveform)).slice(0,64):[],status:Number(raw.status)||0});}
-  if(!before&&this.accounts.live.get(id)?.client?.kind==='baileys'){const now=Date.now(),lastRead=this.receiveReads.get(id)||0;if(now-lastRead>=15000){if(this.receiveReads.size>=500)this.receiveReads.delete(this.receiveReads.keys().next().value);this.receiveReads.set(id,now);console.log('WHATSAPP: panel_latest_read',JSON.stringify({account:id,media,aliases:peers.length,visible:items.length,newest:Math.max(0,...items.map(m=>m.timestamp))}));}}
-  const last=page.at(-1);return {items:items.reverse(),next:rows.length>60?publicId(JSON.stringify([Number(last.timestamp),Number(last.rowid)])):null,
-   ...(media?{stats:galleryMetrics(this.store,id,db,peer,this.archive,filter,peers)}:{})};
+  const archived=new Set();
+  if(candidates.size&&archiveAllowed){
+   const keys=[...candidates.keys()];
+   for(const archivedRow of this.store.db.prepare("SELECT message FROM offline_media WHERE account=? AND status='ready' AND message IN ("+keys.map(()=>'?').join(',')+")").all(id,...keys))archived.add(archivedRow.message);
+  }
+  // INSERT OR REPLACE gives updated records a new rowid. Archive readiness
+  // is a separate revision. Occasionally recheck content as a safety net.
+  const reconcile=!before&&(!previous||now-previous.checkedAt>=60000);
+  const tracked=before&&previous?new Map(previous.entries):new Map();
+  const removed=[],removedLogical=new Set(),changed=new Map();
+  const remove=(key,prior)=>{
+   if(prior?.visible){removed.push(publicId(key));if(prior.logicalId)removedLogical.add(prior.logicalId);}
+  };
+  if(previous&&!before)for(const [key,prior]of previous.entries)if(!candidates.has(key))remove(key,prior);
+  for(const entry of candidates.values()){
+   const prior=previous?.entries.get(entry.id),ready=archived.has(entry.id);
+   if(!before&&!reconcile&&prior&&prior.rowid===Number(entry.rowid)&&prior.timestamp===Number(entry.timestamp)&&prior.ready===ready){
+    tracked.set(entry.id,prior);continue;
+   }
+   const item=this.panelMessage(db,entry,filter,archived);
+   const signature=item?createHash('sha256').update(JSON.stringify(item)).digest('base64url'):null;
+   const current={rowid:Number(entry.rowid),timestamp:Number(entry.timestamp),ready,visible:!!item,logicalId:item?.logicalId??null,signature};
+   tracked.set(entry.id,current);
+   if(item&&(before||!prior||prior.signature!==signature))changed.set(entry.id,{item,rowid:current.rowid});
+   else if(!item)remove(entry.id,prior);
+  }
+  // If an alias was deleted, retain a still-existing representation of the
+  // same logical message rather than removing it from the browser entirely.
+  if(removedLogical.size)for(const [key,current]of tracked){
+   if(current.visible&&removedLogical.has(current.logicalId)&&!changed.has(key)&&candidates.has(key)){
+    const item=this.panelMessage(db,candidates.get(key),filter,archived);if(item)changed.set(key,{item,rowid:current.rowid});
+   }
+  }
+  const items=[...changed.values()].sort((a,b)=>a.item.timestamp-b.item.timestamp||a.rowid-b.rowid).map(x=>x.item);
+  const last=page.at(-1),result={items,next:rows.length>60?publicId(JSON.stringify([Number(last.timestamp),Number(last.rowid)])):null};
+  let statsAt=previous?.statsAt||0;
+  // Large galleries need not recount every three seconds. Refresh counts
+  // periodically (or sooner when displayed media changes).
+  if(media&&(!incremental||!previous||before||now-statsAt>=30000||(items.length>0||removed.length>0)&&now-statsAt>=5000)){
+   result.stats=galleryMetrics(this.store,id,db,peer,this.archive,filter,peers);statsAt=now;
+  }
+  if(incremental&&(!before||previous)){
+   // Track only a bounded recent/loaded window. All older pages remain
+   // readable via the existing pagination and are never deleted by this.
+   const bounded=[...tracked.entries()].sort((a,b)=>b[1].timestamp-a[1].timestamp||b[1].rowid-a[1].rowid).slice(0,240);
+   result.cursor=this.rememberThread(scope,before?previous.head:headIds,bounded,reconcile?now:previous?.checkedAt||now,statsAt,now);
+   if(!before){result.delta=!!previous;result.reset=reset;result.removed=removed;}
+  }
+  if(!before&&this.accounts.live.get(id)?.client?.kind==='baileys'){const lastRead=this.receiveReads.get(id)||0;if(now-lastRead>=15000){if(this.receiveReads.size>=500)this.receiveReads.delete(this.receiveReads.keys().next().value);this.receiveReads.set(id,now);const visible=headIds.map(key=>tracked.get(key)).filter(r=>r?.visible);console.log('WHATSAPP: panel_latest_read',JSON.stringify({account:id,media,aliases:peers.length,visible:visible.length,newest:Math.max(0,...visible.map(m=>m.timestamp))}));}}
+  return result;
  }
  async mediaData(id,key,raw,actor=null){
   const limitDownload=()=>{if(actor!==null)this.limit('media:'+actor,30);};
@@ -458,7 +539,7 @@ export class WebPanel{
     // for the visible page. Stored messages and synchronization are unchanged.
     return json(200,this.chatList.page(id,db,{offset,query,country,sort,folder}));
    }
-   if((route==='/api/panel/messages'||route==='/api/panel/gallery')&&req.method==='GET')return json(200,this.messages(session.actor,id,peer,url.searchParams.get('before'),route.endsWith('gallery')));
+   if((route==='/api/panel/messages'||route==='/api/panel/gallery')&&req.method==='GET')return json(200,this.messages(session.actor,id,peer,url.searchParams.get('before'),route.endsWith('gallery'),url.searchParams.get('sync')));
    if((route==='/api/panel/media'||route==='/api/panel/thumb')&&req.method==='GET'){
     const {raw,d,key}=this.message(session.actor,id,url.searchParams.get('message'));if(!d.media)fail(404,'Sin archivo adjunto.');
     if(route.endsWith('thumb')){if(!d.media.jpegThumbnail){res.writeHead(204,headers);return res.end();}const thumb=d.media.jpegThumbnail;const data=typeof thumb==='string'?Buffer.from(thumb,'base64'):Buffer.from(thumb?.data?(typeof thumb.data==='string'?Buffer.from(thumb.data,'base64'):thumb.data):thumb);if(data[0]!==255||data[1]!==216){res.writeHead(204,headers);return res.end();}if(data.length>256000)fail(413,'Vista previa no disponible.');const cached=privateRevalidation(req,headers,Buffer.concat([Buffer.from(id+':'+key+':thumb:'),data]));if(cached.notModified){res.writeHead(304,cached.headers);return res.end();}res.writeHead(200,{...cached.headers,'Content-Type':'image/jpeg','Content-Length':data.length});return res.end(data);}
