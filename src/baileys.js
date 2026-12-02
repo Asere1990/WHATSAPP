@@ -2,12 +2,36 @@ import { EventEmitter } from 'node:events';
 import {Transform} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {createWriteStream} from 'node:fs';
-import makeWASocket,{ Browsers, DisconnectReason, normalizeMessageContent, jidNormalizedUser, downloadMediaMessage } from '@whiskeysockets/baileys';
+import makeWASocket,{ Browsers, DisconnectReason, normalizeMessageContent, jidNormalizedUser, downloadMediaMessage, fetchLatestWaWebVersion } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import {isSystemAccount} from './system-config.js';
 import { BaileysStore } from './baileys-store.js';
 import {oldestChatHistoryAnchor} from './history-recovery-anchors.js';
 const logger=pino({level:'silent'});
+// One live WhatsApp Web revision lookup per service, not per account.
+// Preserve the last successful revision during a temporary fetch outage.
+export function createWebVersionResolver(fetchVersion=fetchLatestWaWebVersion,now=()=>Date.now()){
+ let version=null,validUntil=0,retryAfter=0,pending=null;
+ return async ({refresh=false}={})=>{
+   const time=now();
+   if(pending)return pending;
+   if((!refresh&&version&&time<validUntil)||time<retryAfter)return version;
+   retryAfter=time+60000;
+   pending=(async()=>{
+     try{
+       const result=await fetchVersion({signal:AbortSignal.timeout(8000)});
+       const candidate=result?.version;
+       if(result?.isLatest===true&&Array.isArray(candidate)&&candidate.length===3&&candidate.every(n=>Number.isSafeInteger(n)&&n>0)){
+         version=[...candidate];validUntil=now()+15*60000;
+         console.log('WHATSAPP: web_version_resolved',version.join('.'));
+       }else console.warn('WHATSAPP: web_version_unavailable');
+     }catch{console.warn('WHATSAPP: web_version_unavailable');}
+     return version;
+   })();
+   try{return await pending;}finally{pending=null;}
+ };
+}
+const resolveLiveWebVersion=createWebVersionResolver();
 // Spread concurrent account reconnects after transient network failures.
 export function reconnectDelay(account,attempt,status){
  const hash=String(account||'').split('').reduce((v,c)=>((v*31+c.charCodeAt(0))>>>0),0);
@@ -28,8 +52,8 @@ export function describe(raw){
   return {body,type,media,kind,ephemeral,viewOnce,content};
 }
 export class BaileysClient extends EventEmitter {
-  constructor({store,id,phone,pair=false,galleryOnly=process.env.WA_GALLERY_ONLY!=='false',socketFactory=makeWASocket,mediaDownloader=downloadMediaMessage,persistentRecovery=false,privateChatsOnly=false}){
-    super();this.sourceStore=store;this.galleryOnly=galleryOnly;this.kind='baileys';this.store=new BaileysStore(store,id);this.archiveMessages=store.config().panel_archive==='1';if(this.archiveMessages)this.store.enableArchive();this.account=id;this.phone=phone;this.pair=pair;this.persistentRecovery=!!persistentRecovery;this.privateChatsOnly=!!privateChatsOnly;this.socketFactory=socketFactory;this.mediaDownloader=mediaDownloader;this.closed=false;this.generation=0;this.retries=0;this.info={};this.codeRequested=false;this.events=Promise.resolve();this.panelFocusPeer=null;this.panelFocusUntil=0;this.historyDue=0;this.historyPumpActive=false;this.chatRevision=0;
+  constructor({store,id,phone,pair=false,galleryOnly=process.env.WA_GALLERY_ONLY!=='false',socketFactory=makeWASocket,mediaDownloader=downloadMediaMessage,persistentRecovery=false,privateChatsOnly=false,versionResolver=socketFactory===makeWASocket?resolveLiveWebVersion:null}){
+    super();this.sourceStore=store;this.galleryOnly=galleryOnly;this.kind='baileys';this.store=new BaileysStore(store,id);this.archiveMessages=store.config().panel_archive==='1';if(this.archiveMessages)this.store.enableArchive();this.account=id;this.phone=phone;this.pair=pair;this.persistentRecovery=!!persistentRecovery;this.privateChatsOnly=!!privateChatsOnly;this.socketFactory=socketFactory;this.versionResolver=versionResolver;this.refreshWebVersion=false;this.mediaDownloader=mediaDownloader;this.closed=false;this.generation=0;this.retries=0;this.info={};this.codeRequested=false;this.events=Promise.resolve();this.panelFocusPeer=null;this.panelFocusUntil=0;this.historyDue=0;this.historyPumpActive=false;this.chatRevision=0;
   }
   canRecoverTransport(){
     if(this.closed||!this.persistentRecovery)return false;
@@ -119,8 +143,11 @@ export class BaileysClient extends EventEmitter {
     // Close the previous socket before replacing it; stale events are ignored
     // because they belong to a different generation.
     try{this.socket?.end?.(undefined);}catch{}
+    const version=this.versionResolver?await this.versionResolver({refresh:this.refreshWebVersion}):null;
+    if(this.closed||this.generation!==epoch)return;
+    this.refreshWebVersion=false;
     const {state,saveCreds}=this.store.auth();
-    const sock=this.socketFactory({auth:state,logger,browser:Browsers.ubuntu('Chrome'),markOnlineOnConnect:false,syncFullHistory:true,
+    const sock=this.socketFactory({...(version?{version}:{}),auth:state,logger,browser:Browsers.ubuntu('Chrome'),markOnlineOnConnect:false,syncFullHistory:true,
       getMessage:async key=>this.store.get('message',this.store.messageKey(key))?.message,
       shouldSyncHistoryMessage:()=>true,generateHighQualityLinkPreview:false});
     this.socket=sock;this.codeRequested=false;this.lastCodeAt=0;this.installReceiveRecovery(sock,epoch);
@@ -185,6 +212,7 @@ export class BaileysClient extends EventEmitter {
       this.stopHistory();this.stopTransportWatchdog();this.stopOfflineRecovery();clearTimeout(this.retryTimer);this.retryTimer=null;
       clearTimeout(this.codeTimer);
       const status=Number(update.lastDisconnect?.error?.output?.statusCode);
+      if(status===405)this.refreshWebVersion=true;
       console.log('WHATSAPP: transport_closed',JSON.stringify({account:this.account,status:Number.isFinite(status)?status:null,attempt:this.retries}));
       if(status===DisconnectReason.loggedOut){this.store.clearCredentials();this.emit('disconnected','LOGOUT');return;}
       if(status===DisconnectReason.connectionReplaced){this.emit('disconnected','CONFLICT');return;}
