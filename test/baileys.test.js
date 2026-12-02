@@ -357,3 +357,20 @@ test('restore identity mismatch keeps previously confirmed session but refuses t
  entry.client.info={wid:{user:'12025550199'}};await manager.connected(a.id,entry);
  assert.equal(entry.ready,false);assert.equal(store.account(a.id).consent,1);assert.equal(store.account(a.id).status,'auth_failure');assert.equal(auth.registered(),true);assert.equal(fake.sockets[0].loggedOut,undefined);
 });
+
+
+test('RC14 receive recovery only acknowledges transport frames and stops catch-up on completion',async t=>{
+ const {store,a}=setup(t),auth=new BaileysStore(store,a.id),creds=auth.auth();
+ creds.state.creds.registered=true;creds.saveCreds();store.update(a.id,'status','connected');
+ const fake=socketFactory(),nodes=[];
+ const client=new BaileysClient({store,id:a.id,phone:a.phone,persistentRecovery:true,socketFactory:options=>{
+  const sock=fake.make(options);sock.ws=new EventEmitter();sock.ws.isOpen=true;sock.sendNode=async node=>nodes.push(node);return sock;
+ }});
+ t.after(()=>client.destroy());await client.initialize();const sock=fake.sockets[0];
+ sock.ws.emit('CB:status',{tag:'status',attrs:{id:'status-1',from:'12025550124@s.whatsapp.net',type:'media'},content:[{tag:'ignored'}]});
+ await tick();assert.deepEqual(nodes,[{tag:'ack',attrs:{class:'status',id:'status-1',to:'12025550124@s.whatsapp.net',type:'media'}}]);
+ sock.ws.emit('CB:ib,,offline_preview',{});assert.ok(client.offlineRecoveryTimer);
+ sock.ws.emit('CB:ib,,offline',{});assert.equal(client.offlineRecoveryTimer,null);
+ store.update(a.id,'consent',0);sock.ws.emit('CB:status',{tag:'status',attrs:{id:'ignored',from:'12025550124@s.whatsapp.net'}});await tick();
+ assert.equal(nodes.length,1);assert.equal(auth.registered(),true);assert.equal(sock.loggedOut,undefined);
+});
