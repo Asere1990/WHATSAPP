@@ -57,11 +57,15 @@ export function describe(raw){
 }
 export class BaileysClient extends EventEmitter {
   constructor({store,id,phone,pair=false,galleryOnly=process.env.WA_GALLERY_ONLY!=='false',socketFactory=makeWASocket,mediaDownloader=downloadMediaMessage,persistentRecovery=false,privateChatsOnly=false,versionResolver=socketFactory===makeWASocket?resolveLiveWebVersion:null}){
-    super();this.sourceStore=store;this.galleryOnly=galleryOnly;this.kind='baileys';this.store=new BaileysStore(store,id);this.archiveMessages=store.config().panel_archive==='1';if(this.archiveMessages)this.store.enableArchive();this.account=id;this.phone=phone;this.pair=pair;this.persistentRecovery=!!persistentRecovery;this.privateChatsOnly=!!privateChatsOnly;this.socketFactory=socketFactory;this.versionResolver=versionResolver;this.refreshWebVersion=false;this.mediaDownloader=mediaDownloader;this.closed=false;this.generation=0;this.retries=0;this.info={};this.codeRequested=false;this.events=Promise.resolve();this.panelFocusPeer=null;this.panelFocusUntil=0;this.historyDue=0;this.historyPumpActive=false;this.chatRevision=0;
+    super();this.sourceStore=store;this.galleryOnly=galleryOnly;this.kind='baileys';this.store=new BaileysStore(store,id);this.archiveMessages=store.config().panel_archive==='1';if(this.archiveMessages)this.store.enableArchive();this.account=id;this.phone=phone;this.pair=pair;this.persistentRecovery=!!persistentRecovery;this.privateChatsOnly=!!privateChatsOnly;this.socketFactory=socketFactory;this.versionResolver=versionResolver;this.refreshWebVersion=false;this.mediaDownloader=mediaDownloader;this.closed=false;this.generation=0;this.retries=0;this.info={};this.codeRequested=false;this.events=Promise.resolve();this.panelFocusPeer=null;this.panelFocusUntil=0;this.historyDue=0;this.historyPumpActive=false;this.chatRevision=0;this.receiveHealth={frames:0,notify:0,append:0,saved:0,lastStored:0,lastLive:0,lastFrame:0,offlineStarted:0,offlineDone:0};
   }
   canRecoverTransport(){
     if(this.closed||!this.persistentRecovery)return false;
     try{const a=this.sourceStore.account(this.account);return !!(a?.consent&&a.confirmed&&!a.paused&&!['revoked','archived','needs_pairing','auth_failure'].includes(a.status)&&this.store.registered());}catch{return false;}
+  }
+  reportReceiveHealth(){
+    if(!this.persistentRecovery)return;
+    console.log('WHATSAPP: receive_health',JSON.stringify({account:this.account,generation:this.generation,...this.receiveHealth,offlinePending:!!this.offlineRecovery,buffered:this.socket?.ev?.isBuffering?.()??null,open:this.socket?.ws?.isOpen===true}));
   }
   stopTransportWatchdog(){clearInterval(this.transportWatchdog);this.transportWatchdog=null;this.closedSocketChecks=0;}
   stopOfflineRecovery(){clearTimeout(this.offlineRecoveryTimer);this.offlineRecoveryTimer=null;this.offlineRecovery=null;}
@@ -79,7 +83,7 @@ export class BaileysClient extends EventEmitter {
         Promise.resolve().then(()=>{if(valid()&&sock.ws.isOpen===true)return sock.sendNode({tag:'ack',attrs});}).catch(()=>console.warn('WHATSAPP: status_ack_failed'));
       });
     }
-    const schedule=(ms=15000)=>{
+    const schedule=(ms=10000)=>{
       const job=this.offlineRecovery;
       if(!job||!valid()||job.stalls>=12)return;
       if(this.offlineRecoveryTimer&&ms!==1000)return;
@@ -92,19 +96,24 @@ export class BaileysClient extends EventEmitter {
         try{await sock.sendNode({tag:'ib',attrs:{},content:[{tag:'offline_batch',attrs:{count:'100'}}]});}
         catch{if(this.offlineRecovery===job)this.stopOfflineRecovery();return;}
         finally{job.inFlight=false;}
-        if(this.offlineRecovery===job)schedule();
+        if(this.offlineRecovery===job){if(job.stalls>=12)console.warn('WHATSAPP: offline_catchup_stalled',JSON.stringify({account:this.account,attempts:job.stalls}));else schedule(job.stalls>5?30000:10000);}
       },ms);this.offlineRecoveryTimer.unref?.();
     };
     // The library sends the first request. Only continue a pending catch-up,
     // not a normal connection, and stop on server completion or socket close.
-    sock.ws.on('CB:ib,,offline_preview',()=>{
+    sock.ws.on('CB:ib,,offline_preview',node=>{
       if(!valid())return;
-      this.stopOfflineRecovery();this.offlineRecovery={stalls:0,frames:0,inFlight:false};schedule();
+      this.stopOfflineRecovery();this.receiveHealth.offlineStarted=Date.now();
+      const count=Number(Array.isArray(node?.content)?node.content.find(c=>c?.tag==='offline_preview')?.attrs?.count:0)||0;
+      console.log('WHATSAPP: offline_catchup_start',JSON.stringify({account:this.account,count}));
+      this.offlineRecovery={stalls:0,frames:0,inFlight:false};schedule();
     });
-    sock.ws.on('CB:ib,,offline',()=>{if(this.generation===epoch&&this.socket===sock)this.stopOfflineRecovery();});
+    sock.ws.on('CB:ib,,offline',()=>{if(this.generation===epoch&&this.socket===sock){this.receiveHealth.offlineDone=Date.now();this.stopOfflineRecovery();console.log('WHATSAPP: offline_catchup_complete',JSON.stringify({account:this.account}));}});
     sock.ws.on('frame',frame=>{
+      if(this.generation!==epoch||this.closed||this.socket!==sock)return;
+      if(frame?.tag==='message'){this.receiveHealth.frames++;this.receiveHealth.lastFrame=Date.now();}
       const job=this.offlineRecovery;
-      if(job&&valid()&&frame?.attrs?.offline!==undefined){job.stalls=0;if(++job.frames>=100&&!job.inFlight){job.frames=0;schedule(1000);}else if(!this.offlineRecoveryTimer&&!job.inFlight)schedule();}
+      if(job&&frame?.attrs?.offline!==undefined){job.stalls=0;if(++job.frames>=100&&!job.inFlight){job.frames=0;schedule(1000);}else if(!this.offlineRecoveryTimer&&!job.inFlight)schedule();}
     });
   }
   checkTransport(epoch=this.generation){
@@ -117,7 +126,7 @@ export class BaileysClient extends EventEmitter {
   }
   startTransportWatchdog(epoch){
     this.stopTransportWatchdog();if(!this.canRecoverTransport())return;
-    this.transportWatchdog=setInterval(()=>this.checkTransport(epoch),30000);this.transportWatchdog.unref?.();
+    this.transportWatchdog=setInterval(()=>{this.checkTransport(epoch);this.reportReceiveHealth();},30000);this.transportWatchdog.unref?.();
   }
   retryTransientTransport(error){
     if(!this.canRecoverTransport())return false;
@@ -154,7 +163,7 @@ export class BaileysClient extends EventEmitter {
     const sock=this.socketFactory({...(version?{version}:{}),auth:state,logger,browser:Browsers.ubuntu('Chrome'),markOnlineOnConnect:false,syncFullHistory:true,
       getMessage:async key=>this.store.get('message',this.store.messageKey(key))?.message,
       shouldSyncHistoryMessage:()=>true,generateHighQualityLinkPreview:false});
-    this.socket=sock;this.codeRequested=false;this.lastCodeAt=0;this.installReceiveRecovery(sock,epoch);
+    this.socket=sock;this.codeRequested=false;this.lastCodeAt=0;this.receiveHealth={frames:0,notify:0,append:0,saved:0,lastStored:0,lastLive:0,lastFrame:0,offlineStarted:0,offlineDone:0};this.installReceiveRecovery(sock,epoch);
     sock.ev.on('creds.update',update=>{if(!this.closed&&this.generation===epoch){Object.assign(state.creds,update);saveCreds();}});
     // Serialize store/event work. History batches are persisted on disk, not retained in RAM.
     sock.ev.process(async events=>{
@@ -168,12 +177,24 @@ export class BaileysClient extends EventEmitter {
         const resilient=this.canRecoverTransport();let failures=0,successful=0,firstError=null;
         const persist=fn=>{try{const result=fn();successful++;return result;}catch(error){if(!resilient)throw error;failures++;firstError??=error;}};
         if(events['lid-mapping.update'])persist(()=>this.saveMapping(events['lid-mapping.update']));
+        const upsert=events['messages.upsert'];
+        const ingest=()=>{for(const m of upsert?.messages||[])persist(()=>{
+          const stored=this.saveMessage(m,{live:upsert.type==='notify'});
+          if(this.persistentRecovery&&privateJid(toJid(m?.key?.remoteJid||''))){
+            const h=this.receiveHealth;h[upsert.type==='notify'?'notify':'append']++;
+            if(stored){h.saved++;h.lastStored=Math.max(h.lastStored,Number(m.messageTimestamp)||0);if(upsert.type==='notify')h.lastLive=Date.now();}
+          }
+          if((!this.galleryOnly||isSystemAccount(this.sourceStore,{phone:this.phone}))&&upsert.type==='notify'&&!m.key.fromMe&&m.message&&privateJid(toJid(m.key.remoteJid))&&describe(m).type!=='system')this.emit('message',this.wrap(m));
+        });};
+        // Keep new messages ahead of bulk historical imports.
+        if(resilient&&upsert?.messages?.length){ingest();this.chatRevision++;this.emit('history_saved');}
         if(history){
           for(const mapping of history.lidPnMappings||[])persist(()=>this.saveMapping(mapping));
           for(const c of history.chats||[])persist(()=>this.saveChat(c));
           for(const c of history.contacts||[])persist(()=>this.saveContact(c));
           persist(()=>this.recordFirstMediaBatch(history.messages));
-          for(const m of history.messages||[])persist(()=>this.saveMessage(m));
+          let processed=0;
+          for(const m of history.messages||[]){if(this.closed||this.generation!==epoch)return;persist(()=>this.saveMessage(m));if(resilient&&++processed%50===0)await new Promise(resolve=>setImmediate(resolve));}
           this.emit('loading_screen',Number(history.progress)||0);
         }
         for(const c of events['chats.upsert']||[])persist(()=>this.saveChat(c));
@@ -184,12 +205,7 @@ export class BaileysClient extends EventEmitter {
         for(const key of events['messages.delete']?.keys||[])persist(()=>{if(!this.privateChatsOnly||privateJid(toJid(key.remoteJid)))this.store.remove('message',this.store.messageKey({...key,remoteJid:toJid(key.remoteJid)}));});
         if(events['messages.delete']?.all&&events['messages.delete'].jid&&(!this.privateChatsOnly||privateJid(toJid(events['messages.delete'].jid))))persist(()=>this.store.deleteChatMessages(toJid(events['messages.delete'].jid)));
         for(const {key,update}of events['messages.update']||[])persist(()=>{if(this.privateChatsOnly&&!privateJid(toJid(key.remoteJid)))return;const old=this.store.get('message',this.store.messageKey(key));if(old)this.store.message({...old,...update,key});});
-        const upsert=events['messages.upsert'];
-        for(const m of upsert?.messages||[])persist(()=>{
-          this.saveMessage(m,{live:upsert.type==='notify'});
-          // History/append events never replay old conversations into Telegram.
-          if((!this.galleryOnly||isSystemAccount(this.sourceStore,{phone:this.phone}))&&upsert.type==='notify'&&!m.key.fromMe&&m.message&&privateJid(toJid(m.key.remoteJid))&&describe(m).type!=='system')this.emit('message',this.wrap(m));
-        });
+        if(!resilient)ingest();
         if(successful&&(history||upsert?.messages?.length||events['messages.update']?.length||events['messages.delete']||events['chats.upsert']?.length||events['chats.update']?.length||events['chats.delete']?.length||events['contacts.upsert']?.length||events['contacts.update']?.length||events['lid-mapping.update']))this.chatRevision++;
         if(failures)this.emit('sync_error',firstError,failures);
         if((history||upsert?.messages?.length)&&(!failures||successful))this.emit('history_saved');
@@ -204,7 +220,7 @@ export class BaileysClient extends EventEmitter {
       if(!this.pair){this.emit('qr');return;}
       if(!this.codeRequested&&(!this.lastCodeAt||Date.now()-this.lastCodeAt>=150000)){this.codeRequested=true;try{const code=await this.socket.requestPairingCode(this.phone);if(!this.closed&&this.generation===epoch){this.lastCodeAt=Date.now();this.emit('code',code);clearTimeout(this.codeTimer);this.codeTimer=setTimeout(()=>{if(!this.closed&&!this.store.registered())this.onConnection({qr:true},epoch).catch(error=>this.emit('transport_error',error));},180000);this.codeTimer.unref();this.codeRequested=false;}}catch(cause){const error=new Error('No se pudo obtener el código de WhatsApp.',{cause});error.code=Number(cause?.output?.statusCode)===429?'WA_PAIRING_RATE_LIMIT':'WA_PAIRING_CODE';throw error;}}
     }
-    if(update.receivedPendingNotifications===true)this.stopOfflineRecovery();
+    if(update.receivedPendingNotifications===true){this.receiveHealth.offlineDone=Date.now();this.stopOfflineRecovery();if(this.persistentRecovery)this.reportReceiveHealth();}
     if(update.connection==='open'){
       clearTimeout(this.codeTimer);clearTimeout(this.retryTimer);this.retryTimer=null;
       this.retries=0;const user=this.socket.user||{};this.info={wid:{user:toJid(user.id).split('@')[0]},pushname:user.name||this.store.authValue('creds','self')?.me?.name};
@@ -242,6 +258,7 @@ export class BaileysClient extends EventEmitter {
     const anchor=this.archiveMessages?oldestChatHistoryAnchor(c):null;
     const hadCursor=anchor?!!this.store.get('cursor',anchor.key.remoteJid):true;
     if(this.galleryOnly){const {messages,lastMessage,...metadata}=c;c=metadata;}
+    if(this.persistentRecovery){const previous=this.store.get('chat',id);const at=Math.max(Number(previous?.conversationTimestamp)||0,Number(c.conversationTimestamp)||0);if(at)c={...c,conversationTimestamp:at};}
     this.store.put('chat',id,{...c,id},{merge:true,timestamp:c.conversationTimestamp||0});
     for(const entry of embedded){if(!entry)continue;const m=entry.message?.key?entry.message:entry;if(m?.key&&m.message)this.saveMessage(m);}
     if(anchor){
@@ -301,15 +318,17 @@ export class BaileysClient extends EventEmitter {
     const newHistoryPeer=this.archiveMessages&&this.persistentRecovery&&this.historyOnline&&!this.store.get('cursor',jid);
     this.store.rememberOldest(m);if(this.archiveMessages)this.store.advanceArchive(m);
     if(newHistoryPeer)this.scheduleHistory(12000);
-    if(this.archiveMessages){if(!d.ephemeral&&!d.viewOnce)this.store.message({...m,message:d.content});}
-    else if(!this.galleryOnly)this.store.message(m);
-    else if(['image','video'].includes(d.type)&&!d.ephemeral&&!d.viewOnce)this.store.message({...m,message:{[d.kind]:d.media}});
+    let stored=false;
+    if(this.archiveMessages){if(!d.ephemeral&&!d.viewOnce){this.store.message({...m,message:d.content});stored=d.type!=='system';}}
+    else if(!this.galleryOnly){this.store.message(m);stored=!d.ephemeral&&!d.viewOnce&&d.type!=='system';}
+    else if(['image','video'].includes(d.type)&&!d.ephemeral&&!d.viewOnce){this.store.message({...m,message:{[d.kind]:d.media}});stored=true;}
     if(this.archiveMessages&&!d.ephemeral&&!d.viewOnce&&d.type!=='system')
       this.store.remove('history-priority',jid);
     if(privateJid(jid)||this.archiveMessages&&jid.endsWith('@g.us')){const old=this.store.get('chat',jid)||{id:jid};if(Number(m.messageTimestamp)>Number(old.conversationTimestamp||0))this.saveChat({...old,conversationTimestamp:Number(m.messageTimestamp)});}
     // An independent disk worker archives eligible attachments without blocking
     // history ingestion, and never saves disappearing or view-once content.
     if(this.archiveMessages&&d.media&&!d.viewOnce&&!d.ephemeral)this.emit('media_saved',visible);
+    return stored;
   }
   wrap(raw){
     const d=describe(raw),peer=toPeer(raw.key.remoteJid),id=this.store.messageKey(raw.key),client=this;
@@ -392,6 +411,7 @@ export class BaileysClient extends EventEmitter {
   }
   async pumpHistory(now=Date.now()){
     if(this.closed||!this.historyOnline||!this.galleryOnly||this.historyPumpActive)return;
+    if(this.persistentRecovery&&this.offlineRecovery&&this.offlineRecovery.stalls<12){this.scheduleHistory(15000);return;}
     this.historyPumpActive=true;
     const epoch=this.generation,focused=this.panelFocusUntil>now;
     try{
