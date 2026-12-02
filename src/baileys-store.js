@@ -84,9 +84,14 @@ export class BaileysStore {
     const result=new Set([peer]),pn=this.get('mapping',peer);
     // With no authenticated LID yet, retain the prior mapping behavior.
     // Once the current LID is authenticated, exclude it from other chats.
+    const trusted=typeof pn==='string'?this.authenticatedPair(pn):null;
+    if(trusted&&trusted.lid!==peer)return [peer];
     if(typeof pn==='string'&&/^\d+@s\.whatsapp\.net$/.test(pn)&&(own.length<2||!own.includes(pn)))result.add(pn);
-    for(const row of this.db.prepare("SELECT id FROM baileys_data WHERE account=? AND kind='mapping' AND json_extract(value,'$')=?").all(this.account,pn||peer))
-      if(/^\d+@lid$/.test(row.id)&&(own.length<2||!own.includes(row.id)))result.add(row.id);
+    const phone=pn||peer;
+    for(const row of this.db.prepare("SELECT id FROM baileys_data WHERE account=? AND kind='mapping' AND json_extract(value,'$')=?").all(this.account,phone)){
+      const pair=this.authenticatedPair(row.id);
+      if(/^\d+@lid$/.test(row.id)&&(own.length<2||!own.includes(row.id))&&(!pair||pair.pn===phone))result.add(row.id);
+    }
     return [...result];
   }
   canonical(peer){return this.peers(peer).find(p=>p.endsWith('@s.whatsapp.net'))||peer;}
