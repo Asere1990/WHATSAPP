@@ -43,3 +43,22 @@ test('private media is revalidated only after authorized access and disk hits do
  assert.match(panel,/const keep=new Set\(desired\)/);
  assert.match(panel,/message\.archived&&message\.size<=8\*1024\*1024/);
 });
+
+
+test('the incremental client keeps unchanged items and scopes cached views to authorized accounts',()=>{
+ const start=panel.indexOf(' function mergeThreadDelta('),end=panel.indexOf(' function clearConversation()',start);
+ assert.ok(start>=0&&end>start);
+ const merge=new Function(panel.slice(start,end)+';return mergeThreadDelta;')();
+ const first={id:'old',logicalId:'a',timestamp:10,text:'original'},other={id:'other',logicalId:'b',timestamp:20};
+ const newer={id:'old',logicalId:'a',timestamp:10,text:'edited'},fresh={id:'fresh',logicalId:'c',timestamp:30};
+ const updated=merge([first,other],[newer,fresh],[],false);
+ assert.deepEqual(updated,[newer,other,fresh]);
+ assert.deepEqual(merge(updated,[],['other'],false),[newer,fresh]);
+ assert.deepEqual(merge(updated,[fresh],[],true),[fresh]);
+ assert.match(panel,/threadViews\.clear\(\);resetThreadView\(\)/);
+ assert.match(panel,/purgeThreadViews\(new Set\(data\.items\.map\(a=>a\.id\)\)\)/);
+ assert.match(panel,/&sync=/);
+ assert.match(panel,/!restoring&&!state\.items\.length&&state\.account\.connected/);
+ assert.match(controller,/threadSnapshots\.size>256/);
+ assert.match(controller,/if\(previous&&!before\)/);
+});
