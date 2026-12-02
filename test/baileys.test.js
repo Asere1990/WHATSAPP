@@ -6,7 +6,7 @@ import {EventEmitter} from 'node:events';
 import {Readable} from 'node:stream';
 import {Store} from '../src/store.js';
 import {BaileysStore} from '../src/baileys-store.js';
-import {BaileysClient,toJid,toPeer,reconnectDelay} from '../src/baileys.js';
+import {BaileysClient,toJid,toPeer,reconnectDelay,createWebVersionResolver} from '../src/baileys.js';
 import {Accounts} from '../src/whatsapp.js';
 const tick=()=>new Promise(r=>setImmediate(r));
 const raw=(id='m1',extra={})=>({key:{remoteJid:'12025550124@s.whatsapp.net',id,fromMe:false},messageTimestamp:1700000000,message:{conversation:'hola'},...extra});
@@ -373,4 +373,29 @@ test('RC14 receive recovery only acknowledges transport frames and stops catch-u
  sock.ws.emit('CB:ib,,offline',{});assert.equal(client.offlineRecoveryTimer,null);
  store.update(a.id,'consent',0);sock.ws.emit('CB:status',{tag:'status',attrs:{id:'ignored',from:'12025550124@s.whatsapp.net'}});await tick();
  assert.equal(nodes.length,1);assert.equal(auth.registered(),true);assert.equal(sock.loggedOut,undefined);
+});
+
+
+test('live WhatsApp version lookup is shared, cached and retains last known good revision',async()=>{
+ let time=1000,calls=0,reply={version:[2,3000,1234567890],isLatest:true};
+ const resolve=createWebVersionResolver(async()=>{calls++;return reply;},()=>time);
+ assert.deepEqual(await Promise.all([resolve(),resolve(),resolve()]),Array(3).fill([2,3000,1234567890]));
+ assert.equal(calls,1);
+ time+=10000;await resolve({refresh:true});assert.equal(calls,1,'405 retries must not flood the version endpoint');
+ time+=60000;reply={version:[2,3000,1111111111],isLatest:false};
+ assert.deepEqual(await resolve({refresh:true}),[2,3000,1234567890]);
+ time+=60000;reply={version:[2,3000,1234567891],isLatest:true};
+ assert.deepEqual(await resolve({refresh:true}),[2,3000,1234567891]);assert.equal(calls,3);
+});
+test('reconnect after a 405 uses live version resolver without changing credentials',async t=>{
+ const {store,a}=setup(t),auth=new BaileysStore(store,a.id),creds=auth.auth();
+ creds.state.creds.registered=true;creds.saveCreds();store.update(a.id,'status','connected');
+ const fake=socketFactory(),calls=[];
+ const client=new BaileysClient({store,id:a.id,phone:a.phone,persistentRecovery:true,socketFactory:fake.make,versionResolver:async opts=>{calls.push(opts.refresh);return [2,3000,1234567890+calls.length];}});
+ t.after(()=>client.destroy());await client.initialize();
+ assert.deepEqual(fake.options[0].version,[2,3000,1234567891]);
+ await client.onConnection({connection:'close',lastDisconnect:{error:{output:{statusCode:405}}}},client.generation);
+ await client.connect();
+ assert.deepEqual(calls,[false,true]);assert.deepEqual(fake.options[1].version,[2,3000,1234567892]);
+ assert.equal(auth.registered(),true);assert.equal(store.account(a.id).consent,1);assert.equal(fake.sockets[0].loggedOut,undefined);
 });
