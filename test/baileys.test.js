@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {EventEmitter} from 'node:events';
 import {Readable} from 'node:stream';
@@ -359,22 +361,22 @@ test('restore identity mismatch keeps previously confirmed session but refuses t
 });
 
 
-test('RC14 receive recovery only acknowledges transport frames and stops catch-up on completion',async t=>{
+test('native queue observation is independent of reconnect policy and does not duplicate acknowledgements',async t=>{
  const {store,a}=setup(t),auth=new BaileysStore(store,a.id),creds=auth.auth();
  creds.state.creds.registered=true;creds.saveCreds();store.update(a.id,'status','connected');
  const fake=socketFactory(),nodes=[];
- const client=new BaileysClient({store,id:a.id,phone:a.phone,persistentRecovery:true,socketFactory:options=>{
+ const client=new BaileysClient({store,id:a.id,phone:a.phone,persistentRecovery:false,socketFactory:options=>{
   const sock=fake.make(options);sock.ws=new EventEmitter();sock.ws.isOpen=true;sock.sendNode=async node=>nodes.push(node);return sock;
  }});
  t.after(()=>client.destroy());await client.initialize();const sock=fake.sockets[0];
- sock.ws.emit('CB:status',{tag:'status',attrs:{id:'status-1',from:'12025550124@s.whatsapp.net',type:'media'},content:[{tag:'ignored'}]});
- await tick();assert.deepEqual(nodes,[{tag:'ack',attrs:{class:'status',id:'status-1',to:'12025550124@s.whatsapp.net',type:'media'}}]);
- sock.ws.emit('CB:ib,,offline_preview',{});assert.ok(client.offlineRecoveryTimer);
- sock.ws.emit('CB:ib,,offline',{});assert.equal(client.offlineRecoveryTimer,null);
- store.update(a.id,'consent',0);sock.ws.emit('CB:status',{tag:'status',attrs:{id:'ignored',from:'12025550124@s.whatsapp.net'}});await tick();
- assert.equal(nodes.length,1);assert.equal(auth.registered(),true);assert.equal(sock.loggedOut,undefined);
+ sock.ws.emit('frame',{tag:'message',attrs:{offline:'1'}});
+ sock.ws.emit('frame',{tag:'status',attrs:{offline:'1'}});
+ sock.ws.emit('CB:ib,,offline_preview',{content:[{tag:'offline_preview',attrs:{count:'250'}}]});
+ assert.equal(client.receiveHealth.frames,1);assert.equal(client.receiveHealth.statusFrames,1);
+ assert.equal(client.receiveHealth.offlineFrames,2);assert.ok(client.offlineRecovery);
+ sock.ws.emit('CB:ib,,offline',{});assert.equal(client.offlineRecovery,null);
+ assert.equal(nodes.length,0);assert.equal(auth.registered(),true);assert.equal(sock.loggedOut,undefined);
 });
-
 
 test('live WhatsApp version lookup is shared, cached and retains last known good revision',async()=>{
  let time=1000,calls=0,reply={version:[2,3000,1234567890],isLatest:true};
@@ -443,4 +445,38 @@ test('conflicting old metadata cannot attach another LID to an authenticated pho
  db.put('mapping',stale+'@lid',pn+'@s.whatsapp.net');
  assert.deepEqual(db.peers(stale+'@lid'),[stale+'@lid']);
  assert.deepEqual(new Set(db.peers(pn+'@s.whatsapp.net')),new Set([pn+'@s.whatsapp.net',lid+'@lid']));
+});
+
+
+test('installed RC14 library handles status through native ordered processor',async()=>{
+ const require=createRequire(import.meta.url),lib=path.dirname(require.resolve('@whiskeysockets/baileys'));
+ const recv=readFileSync(path.join(lib,'Socket','messages-recv.js'),'utf8');
+ assert.match(recv,/WA_NATIVE_STATUS_ACK_V1/);
+ assert.match(recv,/\['status',\s*handleStatus\]/);
+ assert.match(recv,/processNode\('status',\s*node,\s*'acking status stanza',\s*handleStatus\)/);
+ const start=recv.indexOf('const handleStatus = async'),end=recv.indexOf('const offlineNodeProcessor',start);
+ assert.ok(start>=0&&end>start);
+ let ack=0;
+ const fn=new Function('sendMessageAck','onUnexpectedError',recv.slice(start,end)+';return handleStatus;')(async()=>{ack++;},()=>{});
+ await fn({tag:'status',attrs:{id:'synthetic'}});assert.equal(ack,1);
+});
+test('installed RC14 socket drains multiple pending batches and stops after completion',async()=>{
+ const require=createRequire(import.meta.url),lib=path.dirname(require.resolve('@whiskeysockets/baileys'));
+ const src=readFileSync(path.join(lib,'Socket','socket.js'),'utf8');
+ const a=src.indexOf('// WA_NATIVE_OFFLINE_BATCH_V1'),z=src.indexOf("ws.on('CB:ib,,edge_routing'",a);
+ assert.ok(a>=0&&z>a);
+ assert.match(src,/ws\.on\('CB:ib,,offline',\s*\(node\)\s*=>\s*\{\s*waStopCatchup\(\)/);
+ const ws=new EventEmitter();ws.isOpen=true;
+ const timers=new Set(),sent=[];
+ const set=(fn,delay)=>{const t={fn,delay,unref(){}};timers.add(t);return t;};
+ const clear=t=>timers.delete(t);
+ const install=new Function('ws','sendNode','onUnexpectedError','setTimeout','clearTimeout','closed',src.slice(a,z)+'\nreturn {stop:waStopCatchup};');
+ const state=install(ws,async node=>sent.push(node),()=>{},set,clear,false);
+ ws.emit('CB:ib,,offline_preview',{});await tick();assert.equal(sent.length,1);
+ for(let n=0;n<100;n++)ws.emit('frame',{tag:'message',attrs:{offline:'1'}});
+ assert.equal(timers.size,1);const next=[...timers][0];assert.equal(next.delay,1000);
+ timers.delete(next);next.fn();await tick();assert.equal(sent.length,2);
+ state.stop();assert.equal(timers.size,0);
+ for(let n=0;n<100;n++)ws.emit('frame',{tag:'message',attrs:{offline:'1'}});
+ await tick();assert.equal(sent.length,2);
 });
