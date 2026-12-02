@@ -109,3 +109,68 @@ test('first-batch counts across PN and LID of one private chat are combined only
  assert.deepEqual(panel.messages('1',a.id,pn,null,true).stats.firstBatch,
   {photos:3,videos:2,recordedAt:1234},'later batch must not overwrite the first delivery');
 });
+
+
+test('incremental panel reads reuse stored data and return only new or changed messages',t=>{
+ const {store,a,b,panel,db}=setup(t);
+ for(let i=0;i<100;i++)db.message(message(pn,'text-'+i,'text',100+i));
+ const initial=panel.messages('1',a.id,pn,null,false,'');
+ assert.equal(initial.items.length,60);assert.ok(initial.cursor);assert.ok(initial.next);
+ assert.equal(initial.delta,false);
+ let projections=0;const project=panel.panelMessage.bind(panel);
+ panel.panelMessage=(...args)=>{projections++;return project(...args);};
+ const quiet=panel.messages('1',a.id,pn,null,false,initial.cursor);
+ assert.equal(quiet.delta,true);assert.deepEqual(quiet.items,[]);assert.deepEqual(quiet.removed,[]);assert.equal(projections,0);
+ const fresh=message(pn,'new','text',200);db.message(fresh);
+ const updated=panel.messages('1',a.id,pn,null,false,quiet.cursor);
+ assert.deepEqual(updated.items.map(m=>m.text),['Texto new']);assert.deepEqual(updated.removed,[]);
+ assert.equal(projections,1);
+ const retry=panel.messages('1',a.id,pn,null,false,quiet.cursor);
+ assert.deepEqual(retry.items,updated.items,'lost responses do not lose data');
+ assert.equal(db.messages(pn,500).length,101,'no source history is deleted or rewritten by the read');
+ assert.equal(panel.messages('1',b.id,pn,null,false,updated.cursor).reset,true,'cursor cannot be reused across accounts');
+});
+test('incremental gallery observes stored-file readiness and preserves older pages',t=>{
+ const {store,a,panel,db}=setup(t);
+ for(let i=0;i<100;i++)db.message(message(pn,'photo-'+i,'photo',100+i));
+ const initial=panel.messages('1',a.id,pn,null,true,'');
+ const older=panel.messages('1',a.id,pn,initial.next,true,initial.cursor);
+ assert.equal(older.items.length,40);assert.ok(older.cursor);
+ const raw=message(pn,'photo-10','photo',110);
+ ready(store,a.id,db,raw);
+ const delta=panel.messages('1',a.id,pn,null,true,older.cursor);
+ assert.equal(delta.items.length,1);assert.equal(delta.items[0].text,'Foto photo-10');assert.equal(delta.items[0].archived,true);
+ const newest=message(pn,'new-photo','photo',200);db.message(newest);
+ const next=panel.messages('1',a.id,pn,null,true,delta.cursor);
+ assert.deepEqual(next.items.map(m=>m.text),['Foto new-photo']);assert.deepEqual(next.removed,[]);
+ assert.equal(db.messages(pn,500).length,101);
+});
+test('incremental reads distinguish falling off a page from real deletion and reset safely after long gaps',t=>{
+ const {store,a,panel,db}=setup(t);
+ for(let i=0;i<60;i++)db.message(message(pn,'text-'+i,'text',100+i));
+ const initial=panel.messages('1',a.id,pn,null,false,'');
+ const first=initial.items[0];
+ db.message(message(pn,'new','text',160));
+ const shifted=panel.messages('1',a.id,pn,null,false,initial.cursor);
+ assert.deepEqual(shifted.removed,[],'oldest item still exists');
+ db.remove('message',db.messageKey(message(pn,'text-0','text',100).key));
+ const deleted=panel.messages('1',a.id,pn,null,false,shifted.cursor);
+ assert.deepEqual(deleted.removed,[first.id]);
+ for(let i=0;i<61;i++)db.message(message(pn,'burst-'+i,'text',300+i));
+ const gap=panel.messages('1',a.id,pn,null,false,deleted.cursor);
+ assert.equal(gap.reset,true);assert.equal(gap.items.length,60);
+ assert.equal(db.messages(pn,500).length,121,'fallback does not delete saved history');
+ store.revoke(a.id);
+ assert.throws(()=>panel.messages('1',a.id,pn,null,false,gap.cursor),e=>e.status===404);
+});
+test('protected and unrelated messages never enter incremental views',t=>{
+ const {store,a,b,panel,db}=setup(t);
+ db.message(message(pn,'normal','text',100));
+ const initial=panel.messages('1',a.id,pn,null,false,'');
+ db.message({...message(pn,'protected','photo',101),message:{viewOnceMessage:{message:{imageMessage:{fileLength:8}}}}});
+ db.message(message('12025550999@s.whatsapp.net','unrelated','text',102));
+ new BaileysStore(store,b.id).message(message(pn,'another-account','text',103));
+ const quiet=panel.messages('1',a.id,pn,null,false,initial.cursor);
+ assert.deepEqual(quiet.items,[]);
+ assert.deepEqual(quiet.removed,[]);
+});
