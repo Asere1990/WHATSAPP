@@ -16,15 +16,30 @@ test('only a visible selected account/chat sends a temporary priority hint',()=>
  assert.match(controller,/this\.focus\.update\(value,session\.actor,account,selected\)/);
 });
 
-test('the active chat/gallery refresh precedes throttled directory and account updates',()=>{
- const selected=panel.indexOf("if(state.chat&&screen==='thread')await messages()");
- const chats=panel.indexOf("if(state.account&&screen==='chats'&&");
- const accounts=panel.indexOf("if(Date.now()-lastAccountsAt>=30000)await accounts()",selected);
- assert.ok(selected>0&&chats>selected&&accounts>chats);
- // Old 10-second directory scans were removed; messages retain that cadence.
+test('the active WhatsApp chat/gallery refresh is independent of throttled directory and account updates',()=>{
+ assert.match(panel,/function refreshOpenThread\(\).*?void messages\(\)/);
+ assert.match(panel,/setInterval\(refreshOpenThread,3000\)/);
+ assert.match(panel,/setInterval\(\(\)=>\{if\(state\.account\?\.privateOnly!==false\)void refreshLoadedChatDetails/);
+ assert.match(panel,/Date\.now\(\)-lastAccountsAt>=\(state\.account\?\.privateOnly===false\?30000:10000\)/);
  assert.doesNotMatch(panel,/if\(state\.account&&document\.body\.dataset\.view!=='accounts'\)await chats\(\)/);
  assert.match(panel,/\},10000\)/);
  assert.match(panel,/Date\.now\(\)-lastChatsAt>=30000/);
  assert.match(panel,/if\(!state\.me\|\|document\.hidden\|\|refreshBusy\)return/);
  assert.match(panel,/refreshBusy=false/);
+});
+test('download uses its own native browser context and only restores a freshly authorized account',()=>{
+ const html=readFileSync(new URL('../public/panel.html',import.meta.url),'utf8');
+ assert.match(html,/id="download"[^>]*download target="_blank" rel="noopener"/);
+ assert.match(panel,/waDownloadReturn/);
+ assert.match(panel,/String\(saved\.actor\)!==String\(state\.me\?\.actor\)/);
+ assert.match(panel,/\(state\.availableAccounts\|\|\[\]\)\.find/);
+ assert.match(panel,/clearDownloadReturn\(\);state\.availableAccounts=\[\]/);
+});
+test('private media is revalidated only after authorized access and disk hits do not consume the remote-download allowance',()=>{
+ assert.match(controller,/private, no-cache, must-revalidate/);
+ assert.match(controller,/'Vary':'Cookie'/);
+ assert.match(controller,/if\(saved\)return saved;\s*limitDownload\(\)/);
+ assert.match(controller,/const \{raw,d,key\}=this\.message\(session\.actor,id,/);
+ assert.match(panel,/const keep=new Set\(desired\)/);
+ assert.match(panel,/message\.archived&&message\.size<=8\*1024\*1024/);
 });
