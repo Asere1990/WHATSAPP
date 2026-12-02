@@ -356,7 +356,7 @@ export class BaileysClient extends EventEmitter {
     const aborted=new Promise((_,reject)=>controller.signal.addEventListener('abort',()=>reject(controller.signal.reason),{once:true}));
     arm();
     try{
-      const source=Promise.resolve().then(()=>this.mediaDownloader(raw,'stream',{},{
+      const source=Promise.resolve().then(()=>this.mediaDownloader(raw,'stream',{options:{signal:controller.signal}},{
         logger,reuploadRequest:this.socket?.updateMediaMessage
       })).then(stream=>{if(controller.signal.aborted){stream.destroy?.();throw controller.signal.reason;}return stream;});
       input=await Promise.race([source,aborted]);arm();
