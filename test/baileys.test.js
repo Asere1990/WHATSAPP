@@ -399,3 +399,13 @@ test('reconnect after a 405 uses live version resolver without changing credenti
  assert.deepEqual(calls,[false,true]);assert.deepEqual(fake.options[1].version,[2,3000,1234567892]);
  assert.equal(auth.registered(),true);assert.equal(store.account(a.id).consent,1);assert.equal(fake.sockets[0].loggedOut,undefined);
 });
+
+
+test('a verified current revision is used even if the live endpoint is unavailable on first startup',async()=>{
+ let calls=0;
+ const fallback=[2,3000,1056670190];
+ const resolve=createWebVersionResolver(async()=>{calls++;return {version:[2,3000,1043857760],isLatest:false};},()=>1000,fallback);
+ assert.deepEqual(await Promise.all([resolve(),resolve(),resolve()]),Array(3).fill(fallback));
+ assert.equal(calls,1);
+ assert.ok(reconnectDelay('test-account',0,405)>=60000,'a rejected revision must not trigger rapid retries');
+});
