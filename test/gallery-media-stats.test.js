@@ -174,3 +174,32 @@ test('protected and unrelated messages never enter incremental views',t=>{
  assert.deepEqual(quiet.items,[]);
  assert.deepEqual(quiet.removed,[]);
 });
+
+test('incremental panel includes a late historical message in the already-loaded window',t=>{
+ const {store,a,panel,db}=setup(t);
+ for(let i=0;i<100;i++)db.message(message(pn,'text-'+i,'text',100+i*2));
+ const initial=panel.messages('1',a.id,pn,null,false,'');
+ const older=panel.messages('1',a.id,pn,initial.next,false,initial.cursor);
+ db.message(message(pn,'late-history','text',121));
+ const delta=panel.messages('1',a.id,pn,null,false,older.cursor);
+ assert.deepEqual(delta.items.map(m=>m.text),['Texto late-history']);
+ assert.deepEqual(delta.removed,[]);
+ assert.equal(db.messages(pn,500).length,101);
+});
+test('incremental HTTP endpoint rechecks account authorization even with an existing cursor',async t=>{
+ const {store,a,panel,db}=setup(t);
+ db.message(message(pn,'hello','text',100));
+ const credentials=panel.access.login(panel.access.token('1','login'));
+ const get=async sync=>{
+  let status=0,body='';
+  const req={method:'GET',headers:{cookie:'wa_panel='+credentials.secret},socket:{remoteAddress:'127.0.0.1'},
+   url:'/api/panel/messages?account='+a.id+'&peer='+encodeURIComponent(pn)+'&sync='+encodeURIComponent(sync)};
+  const res={writeHead(code){status=code;},end(value){body=value;}};
+  await panel.handle(req,res,'/api/panel/messages',{},async()=>({}));
+  return {status,data:JSON.parse(body)};
+ };
+ const initial=await get('');assert.equal(initial.status,200);assert.equal(initial.data.items.length,1);
+ const quiet=await get(initial.data.cursor);assert.equal(quiet.status,200);assert.deepEqual(quiet.data.items,[]);
+ store.revoke(a.id);
+ assert.equal((await get(quiet.data.cursor)).status,404);
+});
