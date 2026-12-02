@@ -3,6 +3,7 @@
  const $=id=>document.getElementById(id),state={me:null,account:null,chat:null,mode:'messages',items:[],next:null,chatsNext:null,folder:'all',epoch:0,busy:false};let csrf='',searchTimer,noticeTimer,focusChain=Promise.resolve(),lastFocus='',lastFocusAt=0,refreshBusy=false,lastAccountsAt=0,lastChatsAt=0;
  const linkScope=new URLSearchParams(location.search).get('link');
  const chatRequests=new Set(),loadedChatPeers=new Set();
+ const threadViews=new Map();
  const liveChatRows=new Map();
  let chatListGeneration=0,detailsRefreshAt=0,detailsRefreshPage=0,detailsRefreshTurn=0,detailsRefreshBusy=false;
  function resetChatDetails(){chatListGeneration++;liveChatRows.clear();detailsRefreshAt=0;detailsRefreshPage=0;detailsRefreshTurn=0;}
@@ -118,7 +119,7 @@
  }
  const accountStatus=a=>a.connected?'Conectada':({connecting:'Reconectando…',needs_pairing:'Requiere vinculación',auth_failure:'Requiere vinculación',error:'Error de conexión',expired:'Conexión interrumpida',disconnected:'Sin conexión'})[a.status]||'Sin conexión';
  function notice(text){$('notice').textContent=text;$('notice').hidden=!text;clearTimeout(noticeTimer);if(text)noticeTimer=setTimeout(()=>{$('notice').hidden=true;},8000);}
- function locked(text){clearDownloadReturn();state.availableAccounts=[];resetChatDetails();pauseAutoChats();lastAccountsAt=0;lastChatsAt=0;chatRequests.clear();loadedChatPeers.clear();if($('contact-info-dialog').open)$('contact-info-dialog').close();state.me=null;state.account=null;state.chat=null;csrf='';$('accounts').replaceChildren();$('chats').replaceChildren();$('thread').replaceChildren();$('media-dialog').close();$('media-body').replaceChildren();$('message').value='';$('workspace').hidden=true;$('login').hidden=false;$('login-status').textContent=text||'Abre tu acceso personal desde Telegram: /panel.';}
+ function locked(text){clearDownloadReturn();state.availableAccounts=[];threadViews.clear();resetThreadView();resetChatDetails();pauseAutoChats();lastAccountsAt=0;lastChatsAt=0;chatRequests.clear();loadedChatPeers.clear();if($('contact-info-dialog').open)$('contact-info-dialog').close();state.me=null;state.account=null;state.chat=null;csrf='';$('accounts').replaceChildren();$('chats').replaceChildren();$('thread').replaceChildren();$('media-dialog').close();$('media-body').replaceChildren();$('message').value='';$('workspace').hidden=true;$('login').hidden=false;$('login-status').textContent=text||'Abre tu acceso personal desde Telegram: /panel.';}
 
  async function api(path,body,timeout=0){
   let response;
@@ -151,7 +152,29 @@
  }
  const mediaUrl=(id,thumb=false)=>`/api/panel/${thumb?'thumb':'media'}?account=${accountQuery()}&message=${encodeURIComponent(id)}`;
  const time=seconds=>seconds?new Date(seconds*1000).toLocaleString('es',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}):'';
- function clearConversation(){if($('contact-info-dialog').open)$('contact-info-dialog').close();$('contact-info-trigger').classList.remove('is-contact');state.epoch++;state.chat=null;state.items=[];state.next=null;state.itemSignature=null;$('gallery-stats').hidden=true;$('gallery-stats').replaceChildren();$('chat-name').textContent='Selecciona una conversación';$('chat-detail').textContent='Mensajes y archivos sincronizados';$('thread').classList.remove('gallery');$('thread').replaceChildren(node('p','empty','Selecciona una conversación.'));$('tabs').hidden=true;$('sync').hidden=true;$('composer').hidden=true;$('older').hidden=true;$('group-note').hidden=true;$('message').value='';}
+ function threadKey(){return JSON.stringify([String(state.me?.actor),state.account?.id,state.chat?.peer,state.mode]);}
+ function resetThreadView(){state.items=[];state.next=null;state.syncCursor=null;state.threadStats=null;state.itemSignature=null;}
+ function restoreThreadView(){
+  resetThreadView();const saved=threadViews.get(threadKey());if(!saved||saved.expires<=Date.now())return;
+  // Do not paint cached content before the authorized server response.
+  state.items=saved.items.slice();state.next=saved.next;state.syncCursor=saved.cursor;state.threadStats=saved.stats;
+ }
+ function saveThreadView(){
+  const key=threadKey();threadViews.delete(key);
+  // Never persist private messages to localStorage/IndexedDB, and never
+  // store a truncated view with an incompatible older-page cursor.
+  if(!state.me||!state.account||!state.chat||!state.syncCursor||state.items.length>240)return;
+  threadViews.set(key,{account:state.account.id,items:state.items.slice(),next:state.next,cursor:state.syncCursor,stats:state.threadStats,expires:Date.now()+300000});
+  while(threadViews.size>12)threadViews.delete(threadViews.keys().next().value);
+ }
+ function purgeThreadViews(allowed){for(const [key,saved]of threadViews)if(!allowed.has(saved.account))threadViews.delete(key);}
+ function mergeThreadDelta(current,items,removed,reset){
+  const drop=new Set(removed||[]),found=new Map();
+  if(!reset)for(const item of current)if(!drop.has(item.id))found.set(item.logicalId||item.id,item);
+  for(const item of items||[])found.set(item.logicalId||item.id,item);
+  return [...found.values()].sort((a,b)=>a.timestamp-b.timestamp);
+ }
+ function clearConversation(){if($('contact-info-dialog').open)$('contact-info-dialog').close();$('contact-info-trigger').classList.remove('is-contact');state.epoch++;state.chat=null;resetThreadView();$('gallery-stats').hidden=true;$('gallery-stats').replaceChildren();$('chat-name').textContent='Selecciona una conversación';$('chat-detail').textContent='Mensajes y archivos sincronizados';$('thread').classList.remove('gallery');$('thread').replaceChildren(node('p','empty','Selecciona una conversación.'));$('tabs').hidden=true;$('sync').hidden=true;$('composer').hidden=true;$('older').hidden=true;$('group-note').hidden=true;$('message').value='';}
 
  async function accounts(){
   const finish=beginLoading('accounts-load-state','Cargando cuentas vinculadas…',
@@ -159,7 +182,7 @@
   try{
    const data=await api(linkScope===null?'accounts':'accounts?link='+encodeURIComponent(linkScope),undefined,22000);
    if(!state.me)return;
-   lastAccountsAt=Date.now();state.availableAccounts=data.items;
+   lastAccountsAt=Date.now();state.availableAccounts=data.items;purgeThreadViews(new Set(data.items.map(a=>a.id)));
    const old=state.account?.id,signature=JSON.stringify([old,data.items]);
    if(state.accountSignature===signature)return;
    state.accountSignature=signature;
@@ -271,7 +294,7 @@
    if(state.account?.id!==id||hadRows||!$('chats-load-state').classList.contains('is-error'))finish();
   }
  }
- async function chooseChat(chat,mode='messages',restoring=false){pauseAutoChats();state.epoch++;state.chat=chat;state.items=[];state.next=null;state.itemSignature=null;state.mode=mode==='gallery'?'gallery':'messages';$('chat-name').textContent=chat.name;$('chat-detail').textContent=chat.phone&&!chat.group?chat.phone:state.account.name+(chat.group?' · Grupo':'');$('chat-avatar').textContent=chat.group?'▧':chat.name.slice(0,1).toUpperCase();avatarPhoto($('chat-avatar'),chat.avatar,chat.name);$('contact-info-trigger').classList.toggle('is-contact',!chat.group);$('contact-info-trigger').setAttribute('aria-label','Ver información de '+chat.name);$('tabs').hidden=false;$('sync').hidden=false;$('message').value='';$('composer').hidden=chat.group;$('group-note').hidden=!chat.group;view('thread');reportFocus();selectTab();$('thread').replaceChildren(node('p','empty','Cargando conversación…'));await messages();const key=state.account.id+':'+chat.peer;if(!restoring&&state.account.connected&&(!syncTimes.has(key)||Date.now()-syncTimes.get(key)>600000)){syncTimes.set(key,Date.now());api('sync',{account:state.account.id,peer:chat.peer}).catch(()=>{});}}
+ async function chooseChat(chat,mode='messages',restoring=false){pauseAutoChats();state.epoch++;state.chat=chat;state.mode=mode==='gallery'?'gallery':'messages';restoreThreadView();$('chat-name').textContent=chat.name;$('chat-detail').textContent=chat.phone&&!chat.group?chat.phone:state.account.name+(chat.group?' · Grupo':'');$('chat-avatar').textContent=chat.group?'▧':chat.name.slice(0,1).toUpperCase();avatarPhoto($('chat-avatar'),chat.avatar,chat.name);$('contact-info-trigger').classList.toggle('is-contact',!chat.group);$('contact-info-trigger').setAttribute('aria-label','Ver información de '+chat.name);$('tabs').hidden=false;$('sync').hidden=false;$('message').value='';$('composer').hidden=chat.group;$('group-note').hidden=!chat.group;view('thread');reportFocus();selectTab();$('thread').replaceChildren(node('p','empty','Cargando conversación…'));await messages();const key=state.account.id+':'+chat.peer;if(!restoring&&!state.items.length&&state.account.connected&&(!syncTimes.has(key)||Date.now()-syncTimes.get(key)>600000)){syncTimes.set(key,Date.now());api('sync',{account:state.account.id,peer:chat.peer}).catch(()=>{});}}
  async function openContactInfo(){
   const chat=state.chat,account=state.account;
   if(!chat||chat.group||!account)return;
@@ -334,7 +357,7 @@
  }
 
  async function messages(older=false){
-  if(!state.chat||state.busy?.epoch===state.epoch)return;
+  if(!state.chat||state.busy?.epoch===state.epoch||older&&!state.next)return;
   const epoch=state.epoch,mode=state.mode,lock={epoch};state.busy=lock;
   const gallery=mode==='gallery';
   const label=gallery?(older?'Cargando más fotos y videos…':'Cargando fotos y videos…'):
@@ -342,18 +365,27 @@
   const finish=beginLoading('thread-load-state',label,state.items.length?900:0);
   try{
    const data=await api((gallery?'gallery':'messages')+'?'+chatQuery()+
-    (older&&state.next?'&before='+encodeURIComponent(state.next):''),undefined,25000);
+    (older?'&before='+encodeURIComponent(state.next):'')+'&sync='+encodeURIComponent(state.syncCursor||''),undefined,25000);
    if(epoch!==state.epoch||mode!==state.mode)return;
-   if(gallery)renderGalleryStats(data.stats);
-   const found=new Map(state.items.map(m=>[m.logicalId||m.id,m]));
-   for(const item of data.items)found.set(item.logicalId||item.id,item);
-   state.items=[...found.values()].sort((a,b)=>a.timestamp-b.timestamp);
-   if(older||state.next===null)state.next=data.next;
-   const signature=JSON.stringify([state.mode,state.items,state.next]);
-   if(state.itemSignature!==signature){if(renderMessages(!older)!==false)state.itemSignature=signature;}
+   const reset=!!data.reset,hadCursor=!!state.syncCursor;
+   if(reset){state.items=[];state.next=null;state.threadStats=null;state.itemSignature=null;}
+   if(gallery){
+    if(data.stats!==undefined)state.threadStats=data.stats;
+    if(data.stats!==undefined||state.itemSignature===null)renderGalleryStats(state.threadStats);
+   }
+   const removed=data.removed||[];
+   if(reset||data.items.length||removed.length){
+    state.items=mergeThreadDelta(state.items,data.items,removed,reset);
+    state.itemSignature=null;
+   }
+   const next=older||!hadCursor||reset||state.next===null?data.next:state.next;
+   if(next!==state.next){state.next=next;state.itemSignature=null;}
+   if(data.cursor)state.syncCursor=data.cursor;
+   if(state.itemSignature===null){if(renderMessages(!older)!==false)state.itemSignature='rendered';}
+   saveThreadView();
   }catch(error){
    if(epoch!==state.epoch)return;
-   if(error.status===404){clearConversation();await accounts();}
+   if(error.status===404){threadViews.delete(threadKey());clearConversation();await accounts();}
    else{
     finish('No se pudo cargar '+(gallery?'la galería':'el historial')+'. Se volverá a intentar.');
     if(!state.items.length)$('thread').replaceChildren(node('p','empty','No se pudo cargar el contenido. El panel volverá a consultarlo.'));
@@ -421,7 +453,7 @@
   chats().catch(e=>notice(e.message));
  };
 
- for(const mode of ['messages','gallery'])$('tab-'+mode).onclick=()=>{state.mode=mode;state.epoch++;state.items=[];state.next=null;state.itemSignature=null;selectTab();if(mode==='gallery')renderGalleryStats(null);reportFocus();$('thread').replaceChildren(node('p','empty',mode==='gallery'?'Preparando galería…':'Preparando conversación…'));messages();};
+ for(const mode of ['messages','gallery'])$('tab-'+mode).onclick=()=>{if(state.mode===mode)return;state.mode=mode;state.epoch++;restoreThreadView();selectTab();if(mode==='gallery')renderGalleryStats(null);reportFocus();$('thread').replaceChildren(node('p','empty',mode==='gallery'?'Preparando galería…':'Preparando conversación…'));messages();};
  $('sync').onclick=async()=>{if(!state.chat)return;$('sync').disabled=true;try{const data=await api('sync',{account:state.account.id,peer:state.chat.peer});notice(data.message);}catch(e){notice(e.message);}finally{$('sync').disabled=false;}};
  $('composer').onsubmit=async event=>{event.preventDefault();const text=$('message').value.trim();if(!text||!state.chat||state.chat.group)return;if(!confirm('¿Enviar este mensaje a '+state.chat.name+' desde +'+state.account.phone+'?\n\n'+text))return;const request=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');const epoch=state.epoch,account=state.account.id,peer=state.chat.peer;$('send').disabled=true;try{await api('send',{account,peer,text,request});if(state.epoch===epoch){if($('message').value.trim()===text)$('message').value='';await messages();}}catch(e){notice(e.message);}finally{$('send').disabled=false;}};
  $('back-accounts').onclick=()=>{pauseAutoChats();view('accounts');reportFocus(true);};$('back-chats').onclick=()=>{view('chats');reportFocus(true);detailsRefreshAt=0;resumeAutoChats(450);};$('logout').onclick=async()=>{try{await api('logout',{});}finally{locked('Sesión cerrada. Abre otro acceso desde Telegram cuando quieras volver.');}};
