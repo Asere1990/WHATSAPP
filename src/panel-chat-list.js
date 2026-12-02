@@ -25,12 +25,12 @@ function countryFromPeer(peer){
 // It avoids doing an expensive contact/mapping lookup for every chat on every
 // panel refresh. Only the visible 50 rows receive full names and previews.
 export class PanelChatList{
- constructor(store,profiles,{now=()=>Date.now(),ttl=15000,pageSize=50,visibleFilter=null,privateOnly=()=>false}={}){
-  this.store=store;this.profiles=profiles;this.now=now;this.ttl=ttl;this.pageSize=pageSize;this.cache=new Map();this.mediaCache=new Map();this.visibleFilter=visibleFilter;this.privateOnly=privateOnly;
+ constructor(store,profiles,{now=()=>Date.now(),ttl=15000,pageSize=50,visibleFilter=null,privateOnly=()=>false,revision=()=>null}={}){
+  this.store=store;this.profiles=profiles;this.now=now;this.ttl=ttl;this.pageSize=pageSize;this.cache=new Map();this.mediaCache=new Map();this.visibleFilter=visibleFilter;this.privateOnly=privateOnly;this.revision=revision;
  }
  snapshot(account,db){
-  const cached=this.cache.get(account),now=this.now();
-  if(cached&&cached.expires>now)return cached;
+  const cached=this.cache.get(account),now=this.now(),revision=this.revision(account);
+  if(cached&&cached.expires>now&&cached.revision===revision)return cached;
   // Read compact chat headers from SQLite, not all messages or full chat JSON.
   const raw=this.store.db.prepare(`SELECT id,timestamp,
     json_extract(value,'$.conversationTimestamp') AS updated,
@@ -87,7 +87,7 @@ export class PanelChatList{
    }
   }
   entries.sort((a,b)=>b.timestamp-a.timestamp);
-  const result={expires:now+this.ttl,entries};
+  const result={expires:now+this.ttl,entries,revision};
   // Small bounded in-memory cache; authorization is still checked per request.
   this.cache.delete(account);
   this.cache.set(account,result);
@@ -109,7 +109,7 @@ export class PanelChatList{
  // fields used by the existing gallery metrics.
  mediaScores(account,snapshot){
   const cached=this.mediaCache.get(account),now=this.now();
-  if(cached&&cached.expires>now)return cached.counts;
+  if(cached&&cached.expires>now&&cached.revision===snapshot.revision)return cached.counts;
   const aliases=new Map();
   for(const chat of snapshot.entries)for(const peer of chat.aliases)aliases.set(peer,chat.peer);
   const statement=this.store.db.prepare(`SELECT peer,
@@ -137,7 +137,7 @@ export class PanelChatList{
    counts.set(peer,item);
   }
   this.mediaCache.delete(account);
-  this.mediaCache.set(account,{expires:now+60000,counts});
+  this.mediaCache.set(account,{expires:now+60000,counts,revision:snapshot.revision});
   while(this.mediaCache.size>12)this.mediaCache.delete(this.mediaCache.keys().next().value);
   return counts;
  }
