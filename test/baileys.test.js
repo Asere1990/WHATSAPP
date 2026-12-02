@@ -409,3 +409,28 @@ test('a verified current revision is used even if the live endpoint is unavailab
  assert.equal(calls,1);
  assert.ok(reconnectDelay('test-account',0,405)>=60000,'a rejected revision must not trigger rapid retries');
 });
+
+
+test('a confirmed live batch is stored before older history and counts only real saved messages',async t=>{
+ const {store,a}=setup(t),auth=new BaileysStore(store,a.id),creds=auth.auth();
+ creds.state.creds.registered=true;creds.saveCreds();store.update(a.id,'status','connected');
+ const fake=socketFactory(),client=new BaileysClient({store,id:a.id,phone:a.phone,galleryOnly:false,persistentRecovery:true,socketFactory:fake.make});
+ t.after(()=>client.destroy());await client.initialize();
+ const original=client.saveMessage.bind(client),order=[];
+ client.saveMessage=(m,o)=>{order.push(m.key.id);return original(m,o);};
+ await fake.sockets[0].batch({'messaging-history.set':{messages:[raw('history')]},'messages.upsert':{type:'notify',messages:[raw('live',{messageTimestamp:1700000100})]}});
+ assert.deepEqual(order,['live','history']);assert.equal(client.receiveHealth.notify,1);assert.equal(client.receiveHealth.saved,1);assert.equal(client.receiveHealth.lastStored,1700000100);
+ assert.equal(auth.registered(),true);
+});
+test('account-scoped reciprocal transport mapping exposes recent LID messages without rewriting saved keys',async t=>{
+ const {store,a}=setup(t),auth=new BaileysStore(store,a.id),state=auth.auth().state;
+ const pn='12025550124',lid='98765432109876';
+ await state.keys.set({'lid-mapping':{[pn]:lid,[lid+'_reverse']:pn}});
+ assert.deepEqual(new Set(auth.peers(pn+'@s.whatsapp.net')),new Set([pn+'@s.whatsapp.net',lid+'@lid']));
+ assert.equal(auth.canonical(lid+'@lid'),pn+'@s.whatsapp.net');
+ assert.equal(auth.get('mapping',lid+'@lid'),undefined);
+ const other=store.invite('12025550125','Otra').account,otherDb=new BaileysStore(store,other.id);
+ assert.deepEqual(otherDb.peers(lid+'@lid'),[lid+'@lid']);
+ await state.keys.set({'lid-mapping':{[lid+'_reverse']:'12025550126'}});
+ assert.deepEqual(auth.peers(pn+'@s.whatsapp.net'),[pn+'@s.whatsapp.net']);
+});
