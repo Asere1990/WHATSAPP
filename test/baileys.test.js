@@ -434,3 +434,13 @@ test('account-scoped reciprocal transport mapping exposes recent LID messages wi
  await state.keys.set({'lid-mapping':{[lid+'_reverse']:'12025550126'}});
  assert.deepEqual(auth.peers(pn+'@s.whatsapp.net'),[pn+'@s.whatsapp.net']);
 });
+
+
+test('conflicting old metadata cannot attach another LID to an authenticated phone',async t=>{
+ const {store,a}=setup(t),db=new BaileysStore(store,a.id),state=db.auth().state;
+ const pn='12025550124',lid='98765432109876',stale='88776655';
+ await state.keys.set({'lid-mapping':{[pn]:lid,[lid+'_reverse']:pn}});
+ db.put('mapping',stale+'@lid',pn+'@s.whatsapp.net');
+ assert.deepEqual(db.peers(stale+'@lid'),[stale+'@lid']);
+ assert.deepEqual(new Set(db.peers(pn+'@s.whatsapp.net')),new Set([pn+'@s.whatsapp.net',lid+'@lid']));
+});
