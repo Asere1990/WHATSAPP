@@ -10,8 +10,8 @@ import {oldestChatHistoryAnchor} from './history-recovery-anchors.js';
 const logger=pino({level:'silent'});
 // One live WhatsApp Web revision lookup per service, not per account.
 // Preserve the last successful revision during a temporary fetch outage.
-export function createWebVersionResolver(fetchVersion=fetchLatestWaWebVersion,now=()=>Date.now()){
- let version=null,validUntil=0,retryAfter=0,pending=null;
+export function createWebVersionResolver(fetchVersion=fetchLatestWaWebVersion,now=()=>Date.now(),fallback=null){
+ let version=Array.isArray(fallback)?[...fallback]:null,validUntil=0,retryAfter=0,pending=null;
  return async ({refresh=false}={})=>{
    const time=now();
    if(pending)return pending;
@@ -24,18 +24,22 @@ export function createWebVersionResolver(fetchVersion=fetchLatestWaWebVersion,no
        if(result?.isLatest===true&&Array.isArray(candidate)&&candidate.length===3&&candidate.every(n=>Number.isSafeInteger(n)&&n>0)){
          version=[...candidate];validUntil=now()+15*60000;
          console.log('WHATSAPP: web_version_resolved',version.join('.'));
-       }else console.warn('WHATSAPP: web_version_unavailable');
-     }catch{console.warn('WHATSAPP: web_version_unavailable');}
+       }else console.warn('WHATSAPP: web_version_unavailable',version?.join('.')||'no-version');
+     }catch{console.warn('WHATSAPP: web_version_unavailable',version?.join('.')||'no-version');}
      return version;
    })();
    try{return await pending;}finally{pending=null;}
  };
 }
-const resolveLiveWebVersion=createWebVersionResolver();
+// Verified compatibility fallback from the public WA Web version registry
+// (2026-12-01, 2.3000.1056670190) and Baileys issue #2943.
+// It is a numeric revision only; never load external code or account data.
+const VERIFIED_WEB_VERSION=Object.freeze([2,3000,1056670190]);
+const resolveLiveWebVersion=createWebVersionResolver(fetchLatestWaWebVersion,()=>Date.now(),VERIFIED_WEB_VERSION);
 // Spread concurrent account reconnects after transient network failures.
 export function reconnectDelay(account,attempt,status){
  const hash=String(account||'').split('').reduce((v,c)=>((v*31+c.charCodeAt(0))>>>0),0);
- const base=status===DisconnectReason.restartRequired?750:Math.min(90000,1000*2**Math.min(attempt+1,7));
+ const base=status===405?Math.max(60000,Math.min(90000,1000*2**Math.min(attempt+1,7))):status===DisconnectReason.restartRequired?750:Math.min(90000,1000*2**Math.min(attempt+1,7));
  return base+Math.floor(base*(hash%29)/100)+(hash%1100);
 }
 export const toJid=peer=>jidNormalizedUser(String(peer).replace(/@c\.us$/,'@s.whatsapp.net'));
