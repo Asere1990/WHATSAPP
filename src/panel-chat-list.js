@@ -43,18 +43,21 @@ export class PanelChatList{
    "SELECT id,value FROM baileys_data WHERE account=? AND kind='mapping'"
   ).all(account);
   const lidToPhone=new Map(),phoneToLids=new Map(),own=db.selfJids(),ownSet=new Set(own);
+  const authenticated=db.authenticatedMappings?.()||[],byLid=new Map(authenticated.map(p=>[p.lid,p.pn])),byPhone=new Map(authenticated.map(p=>[p.pn,p.lid]));
   for(const m of mappings){
    const lid=toJid(m.id);
    if(!isLid(lid))continue;
    let phone;
    try{phone=toJid(JSON.parse(m.value));}catch{continue;}
    if(!isPhone(phone))continue;
+   if(byLid.has(lid)&&byLid.get(lid)!==phone||byPhone.has(phone)&&byPhone.get(phone)!==lid)continue;
    // Unauthenticated LIDs must never be merged into the account's own chat.
    if(own.length>1&&ownSet.has(phone)&&!ownSet.has(lid))continue;
    lidToPhone.set(lid,phone);
    if(!phoneToLids.has(phone))phoneToLids.set(phone,[]);
    phoneToLids.get(phone).push(lid);
   }
+  for(const {lid,pn}of authenticated){lidToPhone.set(lid,pn);if(!phoneToLids.has(pn))phoneToLids.set(pn,[]);if(!phoneToLids.get(pn).includes(lid))phoneToLids.get(pn).push(lid);}
   const canonical=peer=>{
    if(!isLid(peer))return peer;
    if(own.length>1&&ownSet.has(peer))return own.find(isPhone)||peer;
