@@ -63,57 +63,40 @@ export class BaileysClient extends EventEmitter {
     if(this.closed||!this.persistentRecovery)return false;
     try{const a=this.sourceStore.account(this.account);return !!(a?.consent&&a.confirmed&&!a.paused&&!['revoked','archived','needs_pairing','auth_failure'].includes(a.status)&&this.store.registered());}catch{return false;}
   }
+  canObserveTransport(){
+    if(this.closed)return false;
+    try{const a=this.sourceStore.account(this.account);return !!(a?.consent&&a.confirmed&&this.store.registered());}catch{return false;}
+  }
   reportReceiveHealth(){
-    if(!this.persistentRecovery)return;
-    console.log('WHATSAPP: receive_health',JSON.stringify({account:this.account,generation:this.generation,...this.receiveHealth,offlinePending:!!this.offlineRecovery,buffered:this.socket?.ev?.isBuffering?.()??null,open:this.socket?.ws?.isOpen===true}));
+    if(!this.canObserveTransport())return;
+    const a=this.sourceStore.account(this.account);
+    console.log('WHATSAPP: receive_health',JSON.stringify({account:this.account,generation:this.generation,policy:this.persistentRecovery?'persistent':'standard',paused:!!a.paused,archive:this.archiveMessages,...this.receiveHealth,offlinePending:!!this.offlineRecovery,buffered:this.socket?.ev?.isBuffering?.()??null,open:this.socket?.ws?.isOpen===true}));
   }
   stopTransportWatchdog(){clearInterval(this.transportWatchdog);this.transportWatchdog=null;this.closedSocketChecks=0;}
   stopOfflineRecovery(){clearTimeout(this.offlineRecoveryTimer);this.offlineRecoveryTimer=null;this.offlineRecovery=null;}
   installReceiveRecovery(sock,epoch){
-    if(!this.canRecoverTransport()||!sock.ws?.on||typeof sock.sendNode!=='function')return;
-    const valid=()=>this.generation===epoch&&this.socket===sock&&this.canRecoverTransport();
-    // Compatibility for rc14: upstream issues #2858 and #2954.
-    // ACK transport frames only. Do not decode statuses, send read receipts,
-    // change privacy controls, or touch authentication.
-    if(typeof sock.ws.listenerCount==='function'&&sock.ws.listenerCount('CB:status')===0){
-      sock.ws.on('CB:status',node=>{
-        if(!valid()||node?.tag!=='status'||typeof node.attrs?.id!=='string'||typeof node.attrs?.from!=='string')return;
-        const attrs={class:'status',id:node.attrs.id,to:node.attrs.from};
-        for(const key of ['participant','recipient','type'])if(typeof node.attrs[key]==='string'&&node.attrs[key])attrs[key]=node.attrs[key];
-        Promise.resolve().then(()=>{if(valid()&&sock.ws.isOpen===true)return sock.sendNode({tag:'ack',attrs});}).catch(()=>console.warn('WHATSAPP: status_ack_failed'));
-      });
-    }
-    const schedule=(ms=10000)=>{
-      const job=this.offlineRecovery;
-      if(!job||!valid()||job.stalls>=12)return;
-      if(this.offlineRecoveryTimer&&ms!==1000)return;
-      clearTimeout(this.offlineRecoveryTimer);
-      this.offlineRecoveryTimer=setTimeout(async()=>{
-        this.offlineRecoveryTimer=null;
-        if(this.offlineRecovery!==job||!valid()||sock.ws.isOpen!==true){this.stopOfflineRecovery();return;}
-        if(job.inFlight){schedule();return;}
-        job.inFlight=true;job.stalls++;job.frames=0;
-        try{await sock.sendNode({tag:'ib',attrs:{},content:[{tag:'offline_batch',attrs:{count:'100'}}]});}
-        catch{if(this.offlineRecovery===job)this.stopOfflineRecovery();return;}
-        finally{job.inFlight=false;}
-        if(this.offlineRecovery===job){if(job.stalls>=12)console.warn('WHATSAPP: offline_catchup_stalled',JSON.stringify({account:this.account,attempts:job.stalls}));else schedule(job.stalls>5?30000:10000);}
-      },ms);this.offlineRecoveryTimer.unref?.();
-    };
-    // The library sends the first request. Only continue a pending catch-up,
-    // not a normal connection, and stop on server completion or socket close.
+    // The pinned Baileys library now owns ACKs and offline requests.
+    // Observe every transport regardless of portal/pause; never send duplicate ACKs.
+    if(!sock.ws?.on)return;
+    const valid=()=>!this.closed&&this.generation===epoch&&this.socket===sock;
     sock.ws.on('CB:ib,,offline_preview',node=>{
       if(!valid())return;
-      this.stopOfflineRecovery();this.receiveHealth.offlineStarted=Date.now();
+      this.receiveHealth.offlineStarted=Date.now();
+      this.receiveHealth.offlineDone=0;
       const count=Number(Array.isArray(node?.content)?node.content.find(c=>c?.tag==='offline_preview')?.attrs?.count:0)||0;
-      console.log('WHATSAPP: offline_catchup_start',JSON.stringify({account:this.account,count}));
-      this.offlineRecovery={stalls:0,frames:0,inFlight:false};schedule();
+      this.offlineRecovery={startedAt:Date.now()};
+      if(this.canObserveTransport())console.log('WHATSAPP: offline_catchup_start',JSON.stringify({account:this.account,count}));
     });
-    sock.ws.on('CB:ib,,offline',()=>{if(this.generation===epoch&&this.socket===sock){this.receiveHealth.offlineDone=Date.now();this.stopOfflineRecovery();console.log('WHATSAPP: offline_catchup_complete',JSON.stringify({account:this.account}));}});
+    sock.ws.on('CB:ib,,offline',()=>{
+      if(!valid())return;
+      this.receiveHealth.offlineDone=Date.now();this.stopOfflineRecovery();
+      if(this.canObserveTransport())console.log('WHATSAPP: offline_catchup_complete',JSON.stringify({account:this.account}));
+    });
     sock.ws.on('frame',frame=>{
-      if(this.generation!==epoch||this.closed||this.socket!==sock)return;
+      if(!valid())return;
       if(frame?.tag==='message'){this.receiveHealth.frames++;this.receiveHealth.lastFrame=Date.now();}
-      const job=this.offlineRecovery;
-      if(job&&frame?.attrs?.offline!==undefined){job.stalls=0;if(++job.frames>=100&&!job.inFlight){job.frames=0;schedule(1000);}else if(!this.offlineRecoveryTimer&&!job.inFlight)schedule();}
+      if(frame?.tag==='status')this.receiveHealth.statusFrames=(this.receiveHealth.statusFrames||0)+1;
+      if(frame?.attrs?.offline!==undefined)this.receiveHealth.offlineFrames=(this.receiveHealth.offlineFrames||0)+1;
     });
   }
   checkTransport(epoch=this.generation){
@@ -125,7 +108,8 @@ export class BaileysClient extends EventEmitter {
     return this.retryTransientTransport({output:{statusCode:428}});
   }
   startTransportWatchdog(epoch){
-    this.stopTransportWatchdog();if(!this.canRecoverTransport())return;
+    this.stopTransportWatchdog();if(!this.canObserveTransport())return;
+    this.reportReceiveHealth();
     this.transportWatchdog=setInterval(()=>{this.checkTransport(epoch);this.reportReceiveHealth();},30000);this.transportWatchdog.unref?.();
   }
   retryTransientTransport(error){
@@ -174,13 +158,13 @@ export class BaileysClient extends EventEmitter {
         const history=events['messaging-history.set'];
         // A malformed history item must not abandon an already authorized connection.
         // Authentication writes above remain on the original, fail-closed path.
-        const resilient=this.canRecoverTransport();let failures=0,successful=0,firstError=null;
+        const resilient=this.canObserveTransport();let failures=0,successful=0,firstError=null;
         const persist=fn=>{try{const result=fn();successful++;return result;}catch(error){if(!resilient)throw error;failures++;firstError??=error;}};
         if(events['lid-mapping.update'])persist(()=>this.saveMapping(events['lid-mapping.update']));
         const upsert=events['messages.upsert'];
         const ingest=()=>{for(const m of upsert?.messages||[])persist(()=>{
           const stored=this.saveMessage(m,{live:upsert.type==='notify'});
-          if(this.persistentRecovery&&privateJid(toJid(m?.key?.remoteJid||''))){
+          if(this.canObserveTransport()&&privateJid(toJid(m?.key?.remoteJid||''))){
             const h=this.receiveHealth;h[upsert.type==='notify'?'notify':'append']++;
             if(stored){h.saved++;h.lastStored=Math.max(h.lastStored,Number(m.messageTimestamp)||0);if(upsert.type==='notify')h.lastLive=Date.now();}
           }
@@ -220,7 +204,7 @@ export class BaileysClient extends EventEmitter {
       if(!this.pair){this.emit('qr');return;}
       if(!this.codeRequested&&(!this.lastCodeAt||Date.now()-this.lastCodeAt>=150000)){this.codeRequested=true;try{const code=await this.socket.requestPairingCode(this.phone);if(!this.closed&&this.generation===epoch){this.lastCodeAt=Date.now();this.emit('code',code);clearTimeout(this.codeTimer);this.codeTimer=setTimeout(()=>{if(!this.closed&&!this.store.registered())this.onConnection({qr:true},epoch).catch(error=>this.emit('transport_error',error));},180000);this.codeTimer.unref();this.codeRequested=false;}}catch(cause){const error=new Error('No se pudo obtener el código de WhatsApp.',{cause});error.code=Number(cause?.output?.statusCode)===429?'WA_PAIRING_RATE_LIMIT':'WA_PAIRING_CODE';throw error;}}
     }
-    if(update.receivedPendingNotifications===true){this.receiveHealth.offlineDone=Date.now();this.stopOfflineRecovery();if(this.persistentRecovery)this.reportReceiveHealth();}
+    if(update.receivedPendingNotifications===true){this.receiveHealth.offlineDone=Date.now();this.stopOfflineRecovery();this.reportReceiveHealth();}
     if(update.connection==='open'){
       clearTimeout(this.codeTimer);clearTimeout(this.retryTimer);this.retryTimer=null;
       this.retries=0;const user=this.socket.user||{};this.info={wid:{user:toJid(user.id).split('@')[0]},pushname:user.name||this.store.authValue('creds','self')?.me?.name};
@@ -411,7 +395,7 @@ export class BaileysClient extends EventEmitter {
   }
   async pumpHistory(now=Date.now()){
     if(this.closed||!this.historyOnline||!this.galleryOnly||this.historyPumpActive)return;
-    if(this.persistentRecovery&&this.offlineRecovery&&this.offlineRecovery.stalls<12){this.scheduleHistory(15000);return;}
+    if(this.offlineRecovery&&Date.now()-this.offlineRecovery.startedAt<600000){this.scheduleHistory(15000);return;}
     this.historyPumpActive=true;
     const epoch=this.generation,focused=this.panelFocusUntil>now;
     try{
