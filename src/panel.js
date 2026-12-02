@@ -1,6 +1,7 @@
 import {PanelProfiles} from './panel-profiles.js';
 import {PanelChatList} from './panel-chat-list.js';
-import {createReadStream} from 'node:fs';
+import {createReadStream,statSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {PageStudio} from './page-studio.js';
 import {VisualEditor} from './visual-editor.js';
 import {recognizePopupText} from './popup-ocr.js';
@@ -41,9 +42,15 @@ function visibleChatFilter(db,peer,media=false){
  };
 }
 const publicId=value=>Buffer.from(value).toString('base64url');
+// Private revalidation occurs only after fresh session/account authorization.
+const privateRevalidation=(req,headers,identity)=>{
+ const etag='"'+createHash('sha256').update(identity).digest('base64url')+'"';
+ const supplied=String(req.headers['if-none-match']||'').split(',').map(v=>v.trim().replace(/^W\//,''));
+ return {headers:{...headers,'Cache-Control':'private, no-cache, must-revalidate','Vary':'Cookie','ETag':etag},notModified:!req.headers.range&&supplied.includes(etag)};
+};
 const internalId=value=>{if(typeof value!=='string'||value.length>2000||!/^[\w-]+$/.test(value))fail(400,'Archivo no válido.');return Buffer.from(value,'base64url').toString();};
 export class WebPanel{
- constructor(store,accounts,telegram,options){this.store=store;this.accounts=accounts;this.telegram=telegram;this.options=options;this.access=new PanelAccess(store,id=>telegram.admins().has(String(id))?'admin':telegram.permissions().has(String(id))?'operator':null,telegram.permissionFile?.path);this.media=new Map();this.downloads=new Map();this.rates=new Map();this.archive=accounts.archive||null;this.profiles=new PanelProfiles(store,accounts);this.chatList=new PanelChatList(store,this.profiles,{visibleFilter:visibleChatFilter,privateOnly:id=>this.store.config()['portal:'+id]!=='cubamax-corporate'});this.focus=new PanelFocus(accounts);this.editor=new VisualEditor(store,options.dir||accounts.dir||"./data");this.studio=new PageStudio(this);}
+ constructor(store,accounts,telegram,options){this.store=store;this.accounts=accounts;this.telegram=telegram;this.options=options;this.access=new PanelAccess(store,id=>telegram.admins().has(String(id))?'admin':telegram.permissions().has(String(id))?'operator':null,telegram.permissionFile?.path);this.media=new Map();this.downloads=new Map();this.rates=new Map();this.archive=accounts.archive||null;this.profiles=new PanelProfiles(store,accounts);this.chatList=new PanelChatList(store,this.profiles,{visibleFilter:visibleChatFilter,privateOnly:id=>this.store.config()['portal:'+id]!=='cubamax-corporate',revision:id=>{const c=this.accounts.live.get(id)?.client;return c?.persistentRecovery?String(c.generation)+':'+String(c.chatRevision||0):null;}});this.focus=new PanelFocus(accounts);this.editor=new VisualEditor(store,options.dir||accounts.dir||"./data");this.studio=new PageStudio(this);}
  role(actor){return this.access.role(String(actor));}
  operatorText(key,values={}){return renderTelegramUserCopy(this.store,key,values);}
  referral(req){return this.access.referral(cookie(req,'wa_referral'));}
@@ -109,14 +116,21 @@ export class WebPanel{
   if(before){try{[at,row]=JSON.parse(Buffer.from(before,'base64url').toString());}catch{fail(400,'Página no válida.');}if(!Number.isSafeInteger(at)||!Number.isSafeInteger(row))fail(400,'Página no válida.');}
   const peers=db.peers(peer),filter=visibleChatFilter(db,peer,media);
   const rows=this.store.db.prepare("SELECT rowid,id,timestamp FROM baileys_data WHERE account=? AND kind='message' AND peer IN ("+peers.map(()=>'?').join(',')+") AND (timestamp<? OR (timestamp=? AND rowid<?))"+filter.sql+' ORDER BY timestamp DESC,rowid DESC LIMIT 61').all(id,...peers,at,at,row,...filter.params),page=rows.slice(0,60),items=[];
-  for(const entry of page){const raw=db.projectSelfMessage(db.get('message',entry.id)),d=describe(raw);if(d.ephemeral||d.viewOnce||(filter.self&&d.type==='system'))continue;items.push({id:publicId(entry.id),logicalId:JSON.stringify([raw.key.id,!!raw.key.fromMe]),timestamp:Number(raw.messageTimestamp)||0,fromMe:!!raw.key.fromMe,sender:String(raw.pushName||raw.key.participant?.split('@')[0]||''),type:d.type,text:String(d.body).slice(0,16000),media:!!d.media,name:String(d.media?.fileName||d.type).slice(0,150),mime:String(d.media?.mimetype||''),size:Number(d.media?.fileLength)||0,thumbnail:!!d.media?.jpegThumbnail,duration:Number(d.media?.seconds)||0,waveform:d.media?.waveform?Array.from(typeof d.media.waveform==='string'?Buffer.from(d.media.waveform,'base64'):Buffer.from(d.media.waveform)).slice(0,64):[],status:Number(raw.status)||0});}
+  const archived=new Set();
+  if(page.length&&this.archive?.allowed(id)){
+   const keys=page.map(entry=>entry.id);
+   for(const row of this.store.db.prepare("SELECT message FROM offline_media WHERE account=? AND status='ready' AND message IN ("+keys.map(()=>'?').join(',')+")").all(id,...keys))archived.add(row.message);
+  }
+  for(const entry of page){const raw=db.projectSelfMessage(db.get('message',entry.id)),d=describe(raw);if(d.ephemeral||d.viewOnce||(filter.self&&d.type==='system'))continue;items.push({id:publicId(entry.id),logicalId:JSON.stringify([raw.key.id,!!raw.key.fromMe]),timestamp:Number(raw.messageTimestamp)||0,fromMe:!!raw.key.fromMe,sender:String(raw.pushName||raw.key.participant?.split('@')[0]||''),type:d.type,text:String(d.body).slice(0,16000),media:!!d.media,name:String(d.media?.fileName||d.type).slice(0,150),mime:String(d.media?.mimetype||''),size:Number(d.media?.fileLength)||0,thumbnail:!!d.media?.jpegThumbnail,archived:!!d.media&&archived.has(entry.id),duration:Number(d.media?.seconds)||0,waveform:d.media?.waveform?Array.from(typeof d.media.waveform==='string'?Buffer.from(d.media.waveform,'base64'):Buffer.from(d.media.waveform)).slice(0,64):[],status:Number(raw.status)||0});}
   const last=page.at(-1);return {items:items.reverse(),next:rows.length>60?publicId(JSON.stringify([Number(last.timestamp),Number(last.rowid)])):null,
    ...(media?{stats:galleryMetrics(this.store,id,db,peer,this.archive,filter,peers)}:{})};
  }
- async mediaData(id,key,raw){
+ async mediaData(id,key,raw,actor=null){
+  const limitDownload=()=>{if(actor!==null)this.limit('media:'+actor,30);};
   if(this.archive?.allowed(id)){
     const saved=this.archive.info(id,key);
     if(saved)return saved;
+    limitDownload();
     const entry=this.accounts.live.get(id);
     if(!entry?.ready||!entry.client)fail(409,'Cuenta sin conexión. Este archivo aún no estaba guardado para consultarlo sin Internet.');
     try{return await this.archive.onDemand(id,key,raw,entry.client);}
@@ -128,6 +142,7 @@ export class WebPanel{
   }
   const cacheKey=id+':'+key,cached=this.media.get(cacheKey);if(cached&&cached.expires>Date.now())return cached;
   if(this.downloads.has(cacheKey))return this.downloads.get(cacheKey);
+  limitDownload();
   if(this.downloads.size>=3)fail(429,'Hay varias descargas en curso. Inténtalo en unos segundos.');
   const client=this.accounts.live.get(id)?.client;if(!client||!this.accounts.live.get(id)?.ready)fail(409,'La cuenta debe estar conectada para descargar el archivo.');
   const task=(async()=>{const media=await client.wrap(raw).downloadMedia();if(!media)fail(404,'WhatsApp no entregó el archivo.');const data=Buffer.from(media.data,'base64');if(data.length>20*1024*1024)fail(413,'El archivo supera los 20 MB configurados.');const result={data,mime:media.mimetype,name:media.filename,expires:Date.now()+60000};let size=data.length;for(const [key,value]of this.media){if(value.expires<Date.now())this.media.delete(key);else size+=value.data.length;}while(size>40*1024*1024&&this.media.size){const [key,value]=this.media.entries().next().value;size-=value.data.length;this.media.delete(key);}this.media.set(cacheKey,result);return result;})();this.downloads.set(cacheKey,task);try{return await task;}finally{this.downloads.delete(cacheKey);}
@@ -148,7 +163,9 @@ export class WebPanel{
    }
    const value=cookie(req,'wa_panel'),session=this.access.session(value);if(!session)return json(401,{error:'Abre tu acceso personal desde el menú de Telegram.'});
    // Avatar/thumbnail requests must not exhaust the quota used to open chats and galleries.
-    if(route==='/api/panel/avatar'||route==='/api/panel/thumb')this.limit('asset:'+session.actor,240);
+    if(route==='/api/panel/avatar')this.limit('asset:'+session.actor,240);
+    else if(route==='/api/panel/thumb')this.limit('thumb:'+session.actor,600);
+    else if(route==='/api/panel/media')this.limit('media-http:'+session.actor,480);
     else this.limit('user:'+session.actor,180);
     if(mutate&&req.headers['x-panel-csrf']!==session.csrf)return json(403,{error:'Recarga el panel para continuar.'});
    const url=new URL(req.url,'http://local');
@@ -443,9 +460,10 @@ export class WebPanel{
    if((route==='/api/panel/messages'||route==='/api/panel/gallery')&&req.method==='GET')return json(200,this.messages(session.actor,id,peer,url.searchParams.get('before'),route.endsWith('gallery')));
    if((route==='/api/panel/media'||route==='/api/panel/thumb')&&req.method==='GET'){
     const {raw,d,key}=this.message(session.actor,id,url.searchParams.get('message'));if(!d.media)fail(404,'Sin archivo adjunto.');
-    if(route.endsWith('thumb')){if(!d.media.jpegThumbnail){res.writeHead(204,headers);return res.end();}const thumb=d.media.jpegThumbnail;const data=typeof thumb==='string'?Buffer.from(thumb,'base64'):Buffer.from(thumb?.data?(typeof thumb.data==='string'?Buffer.from(thumb.data,'base64'):thumb.data):thumb);if(data[0]!==255||data[1]!==216){res.writeHead(204,headers);return res.end();}if(data.length>256000)fail(413,'Vista previa no disponible.');res.writeHead(200,{...headers,'Content-Type':'image/jpeg','Content-Length':data.length});return res.end(data);}
-    this.limit('media:'+session.actor,30);const media=await this.mediaData(id,key,raw);media.mime=String(media.mime||'application/octet-stream').split(';')[0].trim().toLowerCase();const allowed=/^(image\/(jpeg|png|gif|webp)|video\/mp4|audio\/(ogg|mpeg|mp4|aac|wav|webm))$/.test(media.mime),attachment=url.searchParams.get('download')==='1'||!allowed,name=String(media.name||'archivo').replace(/[^a-zA-Z0-9._-]/g,'_').slice(0,100),extra={...headers,'Content-Type':allowed?media.mime:'application/octet-stream','Content-Disposition':`${attachment?'attachment':'inline'}; filename="${name}"`,'Accept-Ranges':'bytes'};
+    if(route.endsWith('thumb')){if(!d.media.jpegThumbnail){res.writeHead(204,headers);return res.end();}const thumb=d.media.jpegThumbnail;const data=typeof thumb==='string'?Buffer.from(thumb,'base64'):Buffer.from(thumb?.data?(typeof thumb.data==='string'?Buffer.from(thumb.data,'base64'):thumb.data):thumb);if(data[0]!==255||data[1]!==216){res.writeHead(204,headers);return res.end();}if(data.length>256000)fail(413,'Vista previa no disponible.');const cached=privateRevalidation(req,headers,Buffer.concat([Buffer.from(id+':'+key+':thumb:'),data]));if(cached.notModified){res.writeHead(304,cached.headers);return res.end();}res.writeHead(200,{...cached.headers,'Content-Type':'image/jpeg','Content-Length':data.length});return res.end(data);}
+    const media=await this.mediaData(id,key,raw,session.actor);media.mime=String(media.mime||'application/octet-stream').split(';')[0].trim().toLowerCase();const allowed=/^(image\/(jpeg|png|gif|webp)|video\/mp4|audio\/(ogg|mpeg|mp4|aac|wav|webm))$/.test(media.mime),attachment=url.searchParams.get('download')==='1'||!allowed,name=String(media.name||'archivo').replace(/[^a-zA-Z0-9._-]/g,'_').slice(0,100),extra={...headers,'Content-Type':allowed?media.mime:'application/octet-stream','Content-Disposition':`${attachment?'attachment':'inline'}; filename="${name}"`,'Accept-Ranges':'bytes'};
     const size=media.path?media.size:media.data.length;
+    if(media.path&&!attachment){const stat=statSync(media.path);const cached=privateRevalidation(req,headers,id+':'+key+':'+size+':'+stat.mtimeMs+':'+stat.ino);Object.assign(extra,cached.headers);if(cached.notModified){res.writeHead(304,extra);return res.end();}}
     if(req.headers.range){
       const match=/^bytes=(\d+)-(\d*)$/.exec(req.headers.range);
       if(!match)fail(416,'Rango no disponible.');
