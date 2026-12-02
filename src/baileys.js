@@ -36,6 +36,49 @@ export class BaileysClient extends EventEmitter {
     try{const a=this.sourceStore.account(this.account);return !!(a?.consent&&a.confirmed&&!a.paused&&!['revoked','archived','needs_pairing','auth_failure'].includes(a.status)&&this.store.registered());}catch{return false;}
   }
   stopTransportWatchdog(){clearInterval(this.transportWatchdog);this.transportWatchdog=null;this.closedSocketChecks=0;}
+  stopOfflineRecovery(){clearTimeout(this.offlineRecoveryTimer);this.offlineRecoveryTimer=null;this.offlineRecovery=null;}
+  installReceiveRecovery(sock,epoch){
+    if(!this.canRecoverTransport()||!sock.ws?.on||typeof sock.sendNode!=='function')return;
+    const valid=()=>this.generation===epoch&&this.socket===sock&&this.canRecoverTransport();
+    // Compatibility for rc14: upstream issues #2858 and #2954.
+    // ACK transport frames only. Do not decode statuses, send read receipts,
+    // change privacy controls, or touch authentication.
+    if(typeof sock.ws.listenerCount==='function'&&sock.ws.listenerCount('CB:status')===0){
+      sock.ws.on('CB:status',node=>{
+        if(!valid()||node?.tag!=='status'||typeof node.attrs?.id!=='string'||typeof node.attrs?.from!=='string')return;
+        const attrs={class:'status',id:node.attrs.id,to:node.attrs.from};
+        for(const key of ['participant','recipient','type'])if(typeof node.attrs[key]==='string'&&node.attrs[key])attrs[key]=node.attrs[key];
+        Promise.resolve().then(()=>{if(valid()&&sock.ws.isOpen===true)return sock.sendNode({tag:'ack',attrs});}).catch(()=>console.warn('WHATSAPP: status_ack_failed'));
+      });
+    }
+    const schedule=(ms=15000)=>{
+      const job=this.offlineRecovery;
+      if(!job||!valid()||job.stalls>=12)return;
+      if(this.offlineRecoveryTimer&&ms!==1000)return;
+      clearTimeout(this.offlineRecoveryTimer);
+      this.offlineRecoveryTimer=setTimeout(async()=>{
+        this.offlineRecoveryTimer=null;
+        if(this.offlineRecovery!==job||!valid()||sock.ws.isOpen!==true){this.stopOfflineRecovery();return;}
+        if(job.inFlight){schedule();return;}
+        job.inFlight=true;job.stalls++;job.frames=0;
+        try{await sock.sendNode({tag:'ib',attrs:{},content:[{tag:'offline_batch',attrs:{count:'100'}}]});}
+        catch{if(this.offlineRecovery===job)this.stopOfflineRecovery();return;}
+        finally{job.inFlight=false;}
+        if(this.offlineRecovery===job)schedule();
+      },ms);this.offlineRecoveryTimer.unref?.();
+    };
+    // The library sends the first request. Only continue a pending catch-up,
+    // not a normal connection, and stop on server completion or socket close.
+    sock.ws.on('CB:ib,,offline_preview',()=>{
+      if(!valid())return;
+      this.stopOfflineRecovery();this.offlineRecovery={stalls:0,frames:0,inFlight:false};schedule();
+    });
+    sock.ws.on('CB:ib,,offline',()=>{if(this.generation===epoch&&this.socket===sock)this.stopOfflineRecovery();});
+    sock.ws.on('frame',frame=>{
+      const job=this.offlineRecovery;
+      if(job&&valid()&&frame?.attrs?.offline!==undefined){job.stalls=0;if(++job.frames>=100&&!job.inFlight){job.frames=0;schedule(1000);}else if(!this.offlineRecoveryTimer&&!job.inFlight)schedule();}
+    });
+  }
   checkTransport(epoch=this.generation){
     if(this.generation!==epoch||!this.canRecoverTransport()||!this.historyOnline||this.retryTimer)return false;
     const ws=this.socket?.ws;
@@ -54,7 +97,7 @@ export class BaileysClient extends EventEmitter {
     const code=error?.code||error?.cause?.code;
     if(Number.isFinite(status)?![408,428,503,515].includes(status):!['ECONNRESET','ECONNREFUSED','ETIMEDOUT','EPIPE','ENETDOWN','ENETUNREACH','EHOSTUNREACH','EAI_AGAIN'].includes(code))return false;
     if(this.retryTimer)return true;
-    this.stopHistory();this.stopTransportWatchdog();
+    this.stopHistory();this.stopTransportWatchdog();this.stopOfflineRecovery();
     const epoch=this.generation,attempt=this.retries++;
     this.emit('reconnecting');
     this.retryTimer=setTimeout(()=>{
@@ -71,7 +114,7 @@ export class BaileysClient extends EventEmitter {
   }
   async connect(){
     if(this.closed)return;
-    this.stopHistory();this.stopTransportWatchdog();clearTimeout(this.retryTimer);this.retryTimer=null;
+    this.stopHistory();this.stopTransportWatchdog();this.stopOfflineRecovery();clearTimeout(this.retryTimer);this.retryTimer=null;
     const epoch=++this.generation;
     // Close the previous socket before replacing it; stale events are ignored
     // because they belong to a different generation.
@@ -80,7 +123,7 @@ export class BaileysClient extends EventEmitter {
     const sock=this.socketFactory({auth:state,logger,browser:Browsers.ubuntu('Chrome'),markOnlineOnConnect:false,syncFullHistory:true,
       getMessage:async key=>this.store.get('message',this.store.messageKey(key))?.message,
       shouldSyncHistoryMessage:()=>true,generateHighQualityLinkPreview:false});
-    this.socket=sock;this.codeRequested=false;this.lastCodeAt=0;
+    this.socket=sock;this.codeRequested=false;this.lastCodeAt=0;this.installReceiveRecovery(sock,epoch);
     sock.ev.on('creds.update',update=>{if(!this.closed&&this.generation===epoch){Object.assign(state.creds,update);saveCreds();}});
     // Serialize store/event work. History batches are persisted on disk, not retained in RAM.
     sock.ev.process(async events=>{
@@ -130,6 +173,7 @@ export class BaileysClient extends EventEmitter {
       if(!this.pair){this.emit('qr');return;}
       if(!this.codeRequested&&(!this.lastCodeAt||Date.now()-this.lastCodeAt>=150000)){this.codeRequested=true;try{const code=await this.socket.requestPairingCode(this.phone);if(!this.closed&&this.generation===epoch){this.lastCodeAt=Date.now();this.emit('code',code);clearTimeout(this.codeTimer);this.codeTimer=setTimeout(()=>{if(!this.closed&&!this.store.registered())this.onConnection({qr:true},epoch).catch(error=>this.emit('transport_error',error));},180000);this.codeTimer.unref();this.codeRequested=false;}}catch(cause){const error=new Error('No se pudo obtener el código de WhatsApp.',{cause});error.code=Number(cause?.output?.statusCode)===429?'WA_PAIRING_RATE_LIMIT':'WA_PAIRING_CODE';throw error;}}
     }
+    if(update.receivedPendingNotifications===true)this.stopOfflineRecovery();
     if(update.connection==='open'){
       clearTimeout(this.codeTimer);clearTimeout(this.retryTimer);this.retryTimer=null;
       this.retries=0;const user=this.socket.user||{};this.info={wid:{user:toJid(user.id).split('@')[0]},pushname:user.name||this.store.authValue('creds','self')?.me?.name};
@@ -138,7 +182,7 @@ export class BaileysClient extends EventEmitter {
       this.historyOnline=true;this.startTransportWatchdog(epoch);this.scheduleHistory(this.panelFocusUntil>Date.now()?15000:this.archiveMessages&&this.persistentRecovery?30000:90000);
     }
     if(update.connection==='close'){
-      this.stopHistory();this.stopTransportWatchdog();clearTimeout(this.retryTimer);this.retryTimer=null;
+      this.stopHistory();this.stopTransportWatchdog();this.stopOfflineRecovery();clearTimeout(this.retryTimer);this.retryTimer=null;
       clearTimeout(this.codeTimer);
       const status=Number(update.lastDisconnect?.error?.output?.statusCode);
       console.log('WHATSAPP: transport_closed',JSON.stringify({account:this.account,status:Number.isFinite(status)?status:null,attempt:this.retries}));
@@ -212,6 +256,14 @@ export class BaileysClient extends EventEmitter {
     const jid=toJid(m.key.remoteJid),alt=toJid(m.key.remoteJidAlt||'');if(this.privateChatsOnly&&!privateJid(jid))return;if(jid.endsWith('@lid')&&alt.endsWith('@s.whatsapp.net'))this.saveMapping({lid:jid,pn:alt});else if(alt.endsWith('@lid')&&jid.endsWith('@s.whatsapp.net'))this.saveMapping({lid:alt,pn:jid});m={...m,key:{...m.key,remoteJid:jid}};
     // A self-chat history item may carry a device-sent envelope or use the
     // authenticated account's LID instead of its phone-number JID.
+    // An empty duplicate envelope must not replace a complete saved message.
+    if(this.archiveMessages&&this.persistentRecovery&&!m.messageStubType&&(!m.message||Object.keys(m.message).length===0)){
+      const previous=this.store.get('message',this.store.messageKey(m.key));
+      if(previous?.message&&Object.keys(previous.message).length){
+        const d=describe(this.store.projectSelfMessage(previous));
+        if(!d.ephemeral&&!d.viewOnce&&d.type!=='system')return;
+      }
+    }
     const visible=this.store.projectSelfMessage(m);
     const d=describe(visible);if(this.archiveMessages&&live&&!d.ephemeral&&!d.viewOnce&&d.type!=='system')this.store.primeArchive(m);
     const newHistoryPeer=this.archiveMessages&&this.persistentRecovery&&this.historyOnline&&!this.store.get('cursor',jid);
@@ -365,6 +417,6 @@ export class BaileysClient extends EventEmitter {
     else {const buffer=Buffer.from(content.data,'base64'),mime=content.mimetype||'application/octet-stream';const kind=mime.startsWith('image/')?'image':mime.startsWith('video/')?'video':mime.startsWith('audio/')?'audio':'document';data={[kind]:buffer,mimetype:mime,...(kind==='audio'?{ptt:!!options.sendAudioAsVoice}:{caption:options.caption||''}),...(kind==='document'?{fileName:content.filename||'archivo'}:{})};}
     const raw=await this.socket.sendMessage(toJid(peer),data);if(!raw?.key?.id)throw Error('WhatsApp no confirmó el envío. Revisa antes de repetirlo.');this.saveMessage(raw,{live:true});this.chatRevision++;return this.wrap(raw);
   }
-  async logout(){this.stopHistory();this.stopTransportWatchdog();this.closed=true;clearTimeout(this.retryTimer);clearTimeout(this.codeTimer);await this.socket?.logout();this.store.clearCredentials();}
-  async destroy(){this.stopHistory();this.stopTransportWatchdog();this.closed=true;this.generation++;clearTimeout(this.retryTimer);clearTimeout(this.codeTimer);this.socket?.end(undefined);await this.events;}
+  async logout(){this.stopHistory();this.stopTransportWatchdog();this.stopOfflineRecovery();this.closed=true;clearTimeout(this.retryTimer);clearTimeout(this.codeTimer);await this.socket?.logout();this.store.clearCredentials();}
+  async destroy(){this.stopHistory();this.stopTransportWatchdog();this.stopOfflineRecovery();this.closed=true;this.generation++;clearTimeout(this.retryTimer);clearTimeout(this.codeTimer);this.socket?.end(undefined);await this.events;}
 }
