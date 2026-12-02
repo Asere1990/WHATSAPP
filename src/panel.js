@@ -148,6 +148,13 @@ export class WebPanel{
   if(gap)previous=null;
   const candidates=new Map(page.map(entry=>[entry.id,entry]));
   if(previous&&!before){
+   // Historical batches can arrive out of order. Reconcile the bounded
+   // already-loaded time window, not only the most recent 60 messages.
+   if(previous.entries.size>60){
+    const oldest=Math.min(...[...previous.entries.values()].map(entry=>entry.timestamp));
+    const window=this.store.db.prepare("SELECT rowid,id,timestamp FROM baileys_data WHERE account=? AND kind='message' AND peer IN ("+peers.map(()=>'?').join(',')+") AND timestamp>=?"+filter.sql+' ORDER BY timestamp DESC,rowid DESC LIMIT 240').all(id,...peers,oldest,...filter.params);
+    for(const entry of window)candidates.set(entry.id,entry);
+   }
    const missing=[...previous.entries.keys()].filter(key=>!candidates.has(key));
    // Check known rows outside the newest page. Falling off the page is not
    // a deletion; actual deletion/visibility changes must be reflected.
