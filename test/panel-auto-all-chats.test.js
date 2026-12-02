@@ -100,7 +100,8 @@ test('stale account and search timers cannot request another account or old quer
 });
 
 test('all chats accumulate without duplicates and preserve existing manual fallback',()=>{
- assert.match(panel,/if\(loadedChatPeers\.has\(chat\.peer\)\)continue/);
+ assert.match(panel,/function appendChatRow\(chat\)\{\s*if\(updateChatRow\(chat\)\|\|loadedChatPeers\.has\(chat\.peer\)\)return/);
+ assert.match(panel,/for\(const chat of data\.items\)appendChatRow\(chat\)/);
  assert.match(panel,/loadedChatPeers\.add\(chat\.peer\)/);
  assert.match(panel,/if\(!append\)\{\$\('chats'\)\.replaceChildren\(\);loadedChatPeers\.clear\(\);\}/);
  assert.match(panel,/if\(state\.chatsNext!=null\)resumeAutoChats\(\)/);
