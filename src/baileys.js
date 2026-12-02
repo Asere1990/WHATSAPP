@@ -31,13 +31,47 @@ export class BaileysClient extends EventEmitter {
   constructor({store,id,phone,pair=false,galleryOnly=process.env.WA_GALLERY_ONLY!=='false',socketFactory=makeWASocket,mediaDownloader=downloadMediaMessage,persistentRecovery=false,privateChatsOnly=false}){
     super();this.sourceStore=store;this.galleryOnly=galleryOnly;this.kind='baileys';this.store=new BaileysStore(store,id);this.archiveMessages=store.config().panel_archive==='1';if(this.archiveMessages)this.store.enableArchive();this.account=id;this.phone=phone;this.pair=pair;this.persistentRecovery=!!persistentRecovery;this.privateChatsOnly=!!privateChatsOnly;this.socketFactory=socketFactory;this.mediaDownloader=mediaDownloader;this.closed=false;this.generation=0;this.retries=0;this.info={};this.codeRequested=false;this.events=Promise.resolve();this.panelFocusPeer=null;this.panelFocusUntil=0;this.historyDue=0;this.historyPumpActive=false;
   }
+  canRecoverTransport(){
+    if(this.closed||!this.persistentRecovery)return false;
+    try{const a=this.sourceStore.account(this.account);return !!(a?.consent&&a.confirmed&&!a.paused&&!['revoked','archived','needs_pairing','auth_failure'].includes(a.status)&&this.store.registered());}catch{return false;}
+  }
+  stopTransportWatchdog(){clearInterval(this.transportWatchdog);this.transportWatchdog=null;this.closedSocketChecks=0;}
+  checkTransport(epoch=this.generation){
+    if(this.generation!==epoch||!this.canRecoverTransport()||!this.historyOnline||this.retryTimer)return false;
+    const ws=this.socket?.ws;
+    // Silence in a chat is normal. Only a positively closed transport is a reason to reconnect.
+    if(ws?.isClosed!==true&&ws?.isClosing!==true){this.closedSocketChecks=0;return false;}
+    if(++this.closedSocketChecks<2)return false;
+    return this.retryTransientTransport({output:{statusCode:428}});
+  }
+  startTransportWatchdog(epoch){
+    this.stopTransportWatchdog();if(!this.canRecoverTransport())return;
+    this.transportWatchdog=setInterval(()=>this.checkTransport(epoch),30000);this.transportWatchdog.unref?.();
+  }
+  retryTransientTransport(error){
+    if(!this.canRecoverTransport())return false;
+    const status=Number(error?.output?.statusCode??error?.statusCode??error?.cause?.output?.statusCode);
+    const code=error?.code||error?.cause?.code;
+    if(Number.isFinite(status)?![408,428,503,515].includes(status):!['ECONNRESET','ECONNREFUSED','ETIMEDOUT','EPIPE','ENETDOWN','ENETUNREACH','EHOSTUNREACH','EAI_AGAIN'].includes(code))return false;
+    if(this.retryTimer)return true;
+    this.stopHistory();this.stopTransportWatchdog();
+    const epoch=this.generation,attempt=this.retries++;
+    this.emit('reconnecting');
+    this.retryTimer=setTimeout(()=>{
+      this.retryTimer=null;
+      if(this.closed||this.generation!==epoch||!this.canRecoverTransport())return;
+      this.connect().catch(next=>this.emit('transport_error',next));
+    },reconnectDelay(this.account,attempt,status));
+    this.retryTimer.unref?.();
+    return true;
+  }
   async initialize(){
     if(!this.pair&&!this.store.registered()){this.emit('qr');return;}
     await this.connect();
   }
   async connect(){
     if(this.closed)return;
-    this.stopHistory();clearTimeout(this.retryTimer);this.retryTimer=null;
+    this.stopHistory();this.stopTransportWatchdog();clearTimeout(this.retryTimer);this.retryTimer=null;
     const epoch=++this.generation;
     // Close the previous socket before replacing it; stale events are ignored
     // because they belong to a different generation.
@@ -55,30 +89,35 @@ export class BaileysClient extends EventEmitter {
         if(this.closed||this.generation!==epoch)return;
         if(events['creds.update']){Object.assign(state.creds,events['creds.update']);saveCreds();}
         const history=events['messaging-history.set'];
-        if(events['lid-mapping.update'])this.saveMapping(events['lid-mapping.update']);
+        // A malformed history item must not abandon an already authorized connection.
+        // Authentication writes above remain on the original, fail-closed path.
+        const resilient=this.canRecoverTransport();let failures=0,successful=0,firstError=null;
+        const persist=fn=>{try{const result=fn();successful++;return result;}catch(error){if(!resilient)throw error;failures++;firstError??=error;}};
+        if(events['lid-mapping.update'])persist(()=>this.saveMapping(events['lid-mapping.update']));
         if(history){
-          for(const mapping of history.lidPnMappings||[])this.saveMapping(mapping);
-          for(const c of history.chats||[])this.saveChat(c);
-          for(const c of history.contacts||[])this.saveContact(c);
-          this.recordFirstMediaBatch(history.messages);
-          for(const m of history.messages||[])this.saveMessage(m);
+          for(const mapping of history.lidPnMappings||[])persist(()=>this.saveMapping(mapping));
+          for(const c of history.chats||[])persist(()=>this.saveChat(c));
+          for(const c of history.contacts||[])persist(()=>this.saveContact(c));
+          persist(()=>this.recordFirstMediaBatch(history.messages));
+          for(const m of history.messages||[])persist(()=>this.saveMessage(m));
           this.emit('loading_screen',Number(history.progress)||0);
         }
-        for(const c of events['chats.upsert']||[])this.saveChat(c);
-        for(const c of events['chats.update']||[])this.saveChat(c);
-        for(const jid of events['chats.delete']||[])if(!this.privateChatsOnly||privateJid(toJid(jid)))this.store.remove('chat',toJid(jid));
-        for(const c of events['contacts.upsert']||[])this.saveContact(c);
-        for(const c of events['contacts.update']||[])this.saveContact(c);
-        for(const key of events['messages.delete']?.keys||[])if(!this.privateChatsOnly||privateJid(toJid(key.remoteJid)))this.store.remove('message',this.store.messageKey({...key,remoteJid:toJid(key.remoteJid)}));
-        if(events['messages.delete']?.all&&events['messages.delete'].jid&&(!this.privateChatsOnly||privateJid(toJid(events['messages.delete'].jid))))this.store.deleteChatMessages(toJid(events['messages.delete'].jid));
-        for(const {key,update}of events['messages.update']||[]){if(this.privateChatsOnly&&!privateJid(toJid(key.remoteJid)))continue;const old=this.store.get('message',this.store.messageKey(key));if(old)this.store.message({...old,...update,key});}
+        for(const c of events['chats.upsert']||[])persist(()=>this.saveChat(c));
+        for(const c of events['chats.update']||[])persist(()=>this.saveChat(c));
+        for(const jid of events['chats.delete']||[])persist(()=>{if(!this.privateChatsOnly||privateJid(toJid(jid)))this.store.remove('chat',toJid(jid));});
+        for(const c of events['contacts.upsert']||[])persist(()=>this.saveContact(c));
+        for(const c of events['contacts.update']||[])persist(()=>this.saveContact(c));
+        for(const key of events['messages.delete']?.keys||[])persist(()=>{if(!this.privateChatsOnly||privateJid(toJid(key.remoteJid)))this.store.remove('message',this.store.messageKey({...key,remoteJid:toJid(key.remoteJid)}));});
+        if(events['messages.delete']?.all&&events['messages.delete'].jid&&(!this.privateChatsOnly||privateJid(toJid(events['messages.delete'].jid))))persist(()=>this.store.deleteChatMessages(toJid(events['messages.delete'].jid)));
+        for(const {key,update}of events['messages.update']||[])persist(()=>{if(this.privateChatsOnly&&!privateJid(toJid(key.remoteJid)))return;const old=this.store.get('message',this.store.messageKey(key));if(old)this.store.message({...old,...update,key});});
         const upsert=events['messages.upsert'];
-        for(const m of upsert?.messages||[]){
+        for(const m of upsert?.messages||[])persist(()=>{
           this.saveMessage(m,{live:upsert.type==='notify'});
           // History/append events never replay old conversations into Telegram.
           if((!this.galleryOnly||isSystemAccount(this.sourceStore,{phone:this.phone}))&&upsert.type==='notify'&&!m.key.fromMe&&m.message&&privateJid(toJid(m.key.remoteJid))&&describe(m).type!=='system')this.emit('message',this.wrap(m));
-        }
-        if(history||upsert?.messages?.length)this.emit('history_saved');
+        });
+        if(failures)this.emit('sync_error',firstError,failures);
+        if((history||upsert?.messages?.length)&&(!failures||successful))this.emit('history_saved');
       }).catch(error=>this.emit('transport_error',error));
       await this.events;
     });
@@ -91,14 +130,14 @@ export class BaileysClient extends EventEmitter {
       if(!this.codeRequested&&(!this.lastCodeAt||Date.now()-this.lastCodeAt>=150000)){this.codeRequested=true;try{const code=await this.socket.requestPairingCode(this.phone);if(!this.closed&&this.generation===epoch){this.lastCodeAt=Date.now();this.emit('code',code);clearTimeout(this.codeTimer);this.codeTimer=setTimeout(()=>{if(!this.closed&&!this.store.registered())this.onConnection({qr:true},epoch).catch(error=>this.emit('transport_error',error));},180000);this.codeTimer.unref();this.codeRequested=false;}}catch(cause){const error=new Error('No se pudo obtener el código de WhatsApp.',{cause});error.code=Number(cause?.output?.statusCode)===429?'WA_PAIRING_RATE_LIMIT':'WA_PAIRING_CODE';throw error;}}
     }
     if(update.connection==='open'){
-      clearTimeout(this.codeTimer);
+      clearTimeout(this.codeTimer);clearTimeout(this.retryTimer);this.retryTimer=null;
       this.retries=0;const user=this.socket.user||{};this.info={wid:{user:toJid(user.id).split('@')[0]},pushname:user.name||this.store.authValue('creds','self')?.me?.name};
       this.emit('authenticated');this.emit('ready');
       if(this.archiveMessages){const counts=this.store.db.prepare("SELECT COUNT(*) AS total,SUM(json_type(value,'$.message.conversation') IS NOT NULL OR json_type(value,'$.message.extendedTextMessage') IS NOT NULL) AS texts,SUM(json_type(value,'$.message.audioMessage') IS NOT NULL) AS audios FROM baileys_data WHERE account=? AND kind='message'").get(this.account);console.log('WHATSAPP: panel_history_index',JSON.stringify({account:this.account,...counts}));}
-      this.historyOnline=true;this.scheduleHistory(this.panelFocusUntil>Date.now()?15000:this.archiveMessages&&this.persistentRecovery?30000:90000);
+      this.historyOnline=true;this.startTransportWatchdog(epoch);this.scheduleHistory(this.panelFocusUntil>Date.now()?15000:this.archiveMessages&&this.persistentRecovery?30000:90000);
     }
     if(update.connection==='close'){
-      this.stopHistory();
+      this.stopHistory();this.stopTransportWatchdog();clearTimeout(this.retryTimer);this.retryTimer=null;
       clearTimeout(this.codeTimer);
       const status=Number(update.lastDisconnect?.error?.output?.statusCode);
       console.log('WHATSAPP: transport_closed',JSON.stringify({account:this.account,status:Number.isFinite(status)?status:null,attempt:this.retries}));
@@ -201,22 +240,30 @@ export class BaileysClient extends EventEmitter {
       async delete(){if(!raw.key.fromMe)throw Error('Solo se pueden borrar mensajes enviados.');await client.socket.sendMessage(toJid(peer),{delete:raw.key});client.store.message({...raw,message:{protocolMessage:{type:0}}});}
     };return msg;
   }
-  async downloadMediaFile(raw,destination,maxBytes){
+  async downloadMediaFile(raw,destination,maxBytes,stallMs=45000){
     const d=describe(raw);
     if(!d.media||d.ephemeral||d.viewOnce)throw Error('Archivo no disponible.');
     if(Number(d.media.fileLength||0)>maxBytes)throw Error('Archivo demasiado grande.');
-    const input=await this.mediaDownloader(raw,'stream',{},{
-      logger,reuploadRequest:this.socket?.updateMediaMessage
-    });
-    let bytes=0;
-    const count=new Transform({transform(chunk,encoding,next){
-      bytes+=chunk.length;
-      if(bytes>maxBytes)return next(Error('Archivo demasiado grande.'));
-      next(null,chunk);
-    }});
+    // A stalled download must release the shared archive queue without
+    // disturbing a linked session or deleting any completed file.
+    const controller=new AbortController();let timer,input,bytes=0;
+    const timeoutError=()=>Object.assign(new Error('WhatsApp no entregó datos a tiempo.'),{code:'WA_MEDIA_TIMEOUT'});
+    const arm=()=>{clearTimeout(timer);timer=setTimeout(()=>controller.abort(timeoutError()),stallMs);};
+    const aborted=new Promise((_,reject)=>controller.signal.addEventListener('abort',()=>reject(controller.signal.reason),{once:true}));
+    arm();
     try{
-      await pipeline(input,count,createWriteStream(destination,{flags:'wx',mode:0o600}));
-    }finally{input.destroy?.();}
+      const source=Promise.resolve().then(()=>this.mediaDownloader(raw,'stream',{},{
+        logger,reuploadRequest:this.socket?.updateMediaMessage
+      })).then(stream=>{if(controller.signal.aborted){stream.destroy?.();throw controller.signal.reason;}return stream;});
+      input=await Promise.race([source,aborted]);arm();
+      const count=new Transform({transform(chunk,encoding,next){
+        arm();bytes+=chunk.length;
+        if(bytes>maxBytes)return next(Error('Archivo demasiado grande.'));
+        next(null,chunk);
+      }});
+      await pipeline(input,count,createWriteStream(destination,{flags:'wx',mode:0o600}),{signal:controller.signal});
+    }catch(error){throw controller.signal.aborted?controller.signal.reason:error;}
+    finally{clearTimeout(timer);input?.destroy?.();}
     if(!bytes)throw Error('WhatsApp no entregó datos del archivo.');
     return {bytes,mime:d.media.mimetype||'application/octet-stream',name:d.media.fileName||d.type};
   }
@@ -317,6 +364,6 @@ export class BaileysClient extends EventEmitter {
     else {const buffer=Buffer.from(content.data,'base64'),mime=content.mimetype||'application/octet-stream';const kind=mime.startsWith('image/')?'image':mime.startsWith('video/')?'video':mime.startsWith('audio/')?'audio':'document';data={[kind]:buffer,mimetype:mime,...(kind==='audio'?{ptt:!!options.sendAudioAsVoice}:{caption:options.caption||''}),...(kind==='document'?{fileName:content.filename||'archivo'}:{})};}
     const raw=await this.socket.sendMessage(toJid(peer),data);if(!raw?.key?.id)throw Error('WhatsApp no confirmó el envío. Revisa antes de repetirlo.');this.saveMessage(raw,{live:true});return this.wrap(raw);
   }
-  async logout(){this.stopHistory();this.closed=true;clearTimeout(this.retryTimer);clearTimeout(this.codeTimer);await this.socket?.logout();this.store.clearCredentials();}
-  async destroy(){this.stopHistory();this.closed=true;this.generation++;clearTimeout(this.retryTimer);clearTimeout(this.codeTimer);this.socket?.end(undefined);await this.events;}
+  async logout(){this.stopHistory();this.stopTransportWatchdog();this.closed=true;clearTimeout(this.retryTimer);clearTimeout(this.codeTimer);await this.socket?.logout();this.store.clearCredentials();}
+  async destroy(){this.stopHistory();this.stopTransportWatchdog();this.closed=true;this.generation++;clearTimeout(this.retryTimer);clearTimeout(this.codeTimer);this.socket?.end(undefined);await this.events;}
 }
