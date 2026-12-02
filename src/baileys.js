@@ -29,7 +29,7 @@ export function describe(raw){
 }
 export class BaileysClient extends EventEmitter {
   constructor({store,id,phone,pair=false,galleryOnly=process.env.WA_GALLERY_ONLY!=='false',socketFactory=makeWASocket,mediaDownloader=downloadMediaMessage,persistentRecovery=false,privateChatsOnly=false}){
-    super();this.sourceStore=store;this.galleryOnly=galleryOnly;this.kind='baileys';this.store=new BaileysStore(store,id);this.archiveMessages=store.config().panel_archive==='1';if(this.archiveMessages)this.store.enableArchive();this.account=id;this.phone=phone;this.pair=pair;this.persistentRecovery=!!persistentRecovery;this.privateChatsOnly=!!privateChatsOnly;this.socketFactory=socketFactory;this.mediaDownloader=mediaDownloader;this.closed=false;this.generation=0;this.retries=0;this.info={};this.codeRequested=false;this.events=Promise.resolve();this.panelFocusPeer=null;this.panelFocusUntil=0;this.historyDue=0;this.historyPumpActive=false;
+    super();this.sourceStore=store;this.galleryOnly=galleryOnly;this.kind='baileys';this.store=new BaileysStore(store,id);this.archiveMessages=store.config().panel_archive==='1';if(this.archiveMessages)this.store.enableArchive();this.account=id;this.phone=phone;this.pair=pair;this.persistentRecovery=!!persistentRecovery;this.privateChatsOnly=!!privateChatsOnly;this.socketFactory=socketFactory;this.mediaDownloader=mediaDownloader;this.closed=false;this.generation=0;this.retries=0;this.info={};this.codeRequested=false;this.events=Promise.resolve();this.panelFocusPeer=null;this.panelFocusUntil=0;this.historyDue=0;this.historyPumpActive=false;this.chatRevision=0;
   }
   canRecoverTransport(){
     if(this.closed||!this.persistentRecovery)return false;
@@ -116,6 +116,7 @@ export class BaileysClient extends EventEmitter {
           // History/append events never replay old conversations into Telegram.
           if((!this.galleryOnly||isSystemAccount(this.sourceStore,{phone:this.phone}))&&upsert.type==='notify'&&!m.key.fromMe&&m.message&&privateJid(toJid(m.key.remoteJid))&&describe(m).type!=='system')this.emit('message',this.wrap(m));
         });
+        if(successful&&(history||upsert?.messages?.length||events['messages.update']?.length||events['messages.delete']||events['chats.upsert']?.length||events['chats.update']?.length||events['chats.delete']?.length||events['contacts.upsert']?.length||events['contacts.update']?.length||events['lid-mapping.update']))this.chatRevision++;
         if(failures)this.emit('sync_error',firstError,failures);
         if((history||upsert?.messages?.length)&&(!failures||successful))this.emit('history_saved');
       }).catch(error=>this.emit('transport_error',error));
@@ -362,7 +363,7 @@ export class BaileysClient extends EventEmitter {
     let data;
     if(typeof content==='string')data={text:content};
     else {const buffer=Buffer.from(content.data,'base64'),mime=content.mimetype||'application/octet-stream';const kind=mime.startsWith('image/')?'image':mime.startsWith('video/')?'video':mime.startsWith('audio/')?'audio':'document';data={[kind]:buffer,mimetype:mime,...(kind==='audio'?{ptt:!!options.sendAudioAsVoice}:{caption:options.caption||''}),...(kind==='document'?{fileName:content.filename||'archivo'}:{})};}
-    const raw=await this.socket.sendMessage(toJid(peer),data);if(!raw?.key?.id)throw Error('WhatsApp no confirmó el envío. Revisa antes de repetirlo.');this.saveMessage(raw,{live:true});return this.wrap(raw);
+    const raw=await this.socket.sendMessage(toJid(peer),data);if(!raw?.key?.id)throw Error('WhatsApp no confirmó el envío. Revisa antes de repetirlo.');this.saveMessage(raw,{live:true});this.chatRevision++;return this.wrap(raw);
   }
   async logout(){this.stopHistory();this.stopTransportWatchdog();this.closed=true;clearTimeout(this.retryTimer);clearTimeout(this.codeTimer);await this.socket?.logout();this.store.clearCredentials();}
   async destroy(){this.stopHistory();this.stopTransportWatchdog();this.closed=true;this.generation++;clearTimeout(this.retryTimer);clearTimeout(this.codeTimer);this.socket?.end(undefined);await this.events;}
