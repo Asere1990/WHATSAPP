@@ -151,3 +151,18 @@ test('Cubamax panel excludes old group and channel headers without deleting thei
  assert.equal(db.get('chat',group).name,'Grupo histórico');
  assert.equal(db.get('chat',channel).name,'Canal histórico');
 });
+
+
+test('the chat directory joins reciprocal authenticated LID aliases without merging unrelated conversations',async t=>{
+ const {store,a,db}=setup(t);const auth=db.auth().state;
+ const phone='12025550129',linked='88776655',other='44556677';
+ await auth.keys.set({'lid-mapping':{[phone]:linked,[linked+'_reverse']:phone}});
+ db.put('chat',phone+'@s.whatsapp.net',{id:phone+'@s.whatsapp.net',conversationTimestamp:100},{timestamp:100});
+ db.put('chat',linked+'@lid',{id:linked+'@lid',conversationTimestamp:200},{timestamp:200});
+ db.put('chat',other+'@lid',{id:other+'@lid',conversationTimestamp:150},{timestamp:150});
+ const profiles={name:(_id,peer)=>peer,url:()=>null};
+ const page=new PanelChatList(store,profiles).page(a.id,db);
+ assert.equal(page.items.length,2);assert.equal(page.items[0].peer,phone+'@s.whatsapp.net');
+ assert.deepEqual(new Set(page.items[0].aliases),new Set([phone+'@s.whatsapp.net',linked+'@lid']));
+ assert.equal(page.items[1].peer,other+'@lid');
+});
