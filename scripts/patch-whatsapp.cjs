@@ -63,7 +63,23 @@ function patch(source){
 `+source.slice(end);
   return source;
 }
-module.exports={patch};
+// Baileys RC14 upstream #2750: a broken HTTP source must reject its
+// consumer, rather than leaving a historical/media download hung forever.
+function patchBaileysMedia(source){
+  const marker='WA_MEDIA_PIPELINE_V1';
+  if(source.includes(marker))return source;
+  const target=/return fetched\.pipe\(output,\s*\{\s*end:\s*true\s*\}\);?/g;
+  const matches=[...source.matchAll(target)];
+  if(matches.length!==1)throw Error('Unexpected pinned Baileys media stream implementation');
+  source=source.replace(target,()=>`// ${marker}
+    waMediaPipeline(fetched, output, () => {});
+    return output;`);
+  const fetchOptions=/(dispatcher:\s*options\.dispatcher,\s*method:\s*['"]GET['"],\s*headers:\s*options\.headers)(\s*\})/g;
+  if([...source.matchAll(fetchOptions)].length!==1)throw Error('Unexpected Baileys download options');
+  source=source.replace(fetchOptions,(_m,head,end)=>head+', signal: options.signal ?? AbortSignal.timeout(180000)'+end);
+  return "import { pipeline as waMediaPipeline } from 'node:stream';\n"+source;
+}
+module.exports={patch,patchBaileysMedia};
 if(require.main===module){
   const version=require('whatsapp-web.js/package.json').version;if(version!=='1.34.7')throw Error('Review compatibility bridge before changing library version.');
   const file=require.resolve('whatsapp-web.js/src/util/Injected/Utils.js');
@@ -76,5 +92,12 @@ if(require.main===module){
     if(!messageSource.includes(target))throw Error('Missing media MIME target');
     writeFileSync(messageFile,messageSource.replace(target,next));
   }
+  const path=require('node:path');
+  const baileysLib=path.dirname(require.resolve('@whiskeysockets/baileys'));
+  const pinned=JSON.parse(readFileSync(path.join(baileysLib,'..','package.json'),'utf8'));
+  if(pinned.version!=='7.0.0-rc14')throw Error('Review Baileys media bridge before changing library version');
+  const baileysMedia=path.join(baileysLib,'Utils','messages-media.js');
+  const mediaSource=readFileSync(baileysMedia,'utf8'),mediaPatched=patchBaileysMedia(mediaSource);
+  if(mediaSource!==mediaPatched)writeFileSync(baileysMedia,mediaPatched);
   console.log('WHATSAPP: identifier and media compatibility bridges verified');
 }
