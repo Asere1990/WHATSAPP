@@ -159,7 +159,7 @@ export class Accounts {
     const persistentRecovery=this.store.config()[`portal:${id}`]!=='cubamax-corporate';
     // Filter groups/channels in both portals without altering Cubamax reconnect policy.
     const client=clientFactory({store:this.store,id,phone:a.phone,pair,persistentRecovery,privateChatsOnly:true});
-    const entry={client,code:null,expires:0,ready:false,chain:Promise.resolve(),pending:0};
+    const entry={client,code:null,expires:0,ready:false,chain:Promise.resolve(),pending:0,pairing:!!pair};
     this.live.set(id,entry);this.store.update(id,'status','connecting');this.lifecycle(id,pair?'baileys_pairing_started':'baileys_restore_started');
     client.on('history_saved',()=>{if(this.live.get(id)===entry){this.archive.markSync(id);this.metadataRecovery.wake(1800);}});
     client.on('media_saved',raw=>{
@@ -174,7 +174,18 @@ export class Accounts {
     client.on('loading_screen',percent=>this.lifecycle(id,'syncing',String(percent)));
     client.on('ready',()=>this.connected(id,entry).catch(error=>this.connectionFailed(id,entry,error)));
     client.on('reconnecting',()=>{if(this.live.get(id)!==entry)return;entry.ready=false;entry.code=null;this.store.update(id,'status','connecting');this.lifecycle(id,'reconnecting');});
-    client.on('transport_error',error=>this.connectionFailed(id,entry,error).catch(()=>{}));
+    const recoverOrFail=error=>{
+      if(this.live.get(id)!==entry||this.stopping)return;
+      if(client.retryTransientTransport?.(error))return;
+      this.connectionFailed(id,entry,error).catch(()=>{});
+    };
+    client.on('transport_error',recoverOrFail);
+    client.on('sync_error',(error,count)=>{
+      if(this.live.get(id)!==entry||this.stopping)return;
+      const code=connectionErrorCode(error);
+      this.lifecycle(id,'data_sync_failed',code+':'+Math.max(1,Number(count)||1));
+      try{this.store.recordIncident(id,'sincronizacion',{code});}catch{}
+    });
     client.on('disconnected',reason=>{
       if(this.live.get(id)!==entry)return;
       entry.ready=false;entry.code=null;
@@ -193,13 +204,20 @@ export class Accounts {
       entry.timeout.unref();
     }
     if(pair){entry.codeTimeout=setTimeout(()=>{if(this.live.get(id)!==entry||entry.ready||entry.code)return;const error=new Error('WhatsApp no entregó el código.');error.code='WA_PAIRING_TIMEOUT';this.connectionFailed(id,entry,error).catch(()=>{});},this.pairingTimeoutMs);entry.codeTimeout.unref();}
-    entry.initializing=Promise.resolve().then(()=>client.initialize()).catch(error=>this.connectionFailed(id,entry,error));
+    entry.initializing=Promise.resolve().then(()=>client.initialize()).catch(recoverOrFail);
     return entry;
   }
   async connected(id,entry) {
     const a=this.store.account(id);
     if(this.live.get(id)!==entry || entry.ready || !a?.consent || this.stopping)return;
-    if(entry.client.info?.wid?.user!==a.phone) {await this.disconnect(id).catch(()=>{});return;}
+    if(entry.client.info?.wid?.user!==a.phone) {
+      // A restore is not consent to remove a previously confirmed device.
+      // Reject mismatched identity, close only the transport and keep the saved session.
+      if(a.confirmed&&!entry.pairing&&entry.client.kind==='baileys'&&entry.client.persistentRecovery){
+        this.store.update(id,'status','auth_failure');this.lifecycle(id,'restore_identity_mismatch','WA_IDENTITY_MISMATCH');await this.close(id);return;
+      }
+      await this.disconnect(id).catch(()=>{});return;
+    }
     entry.ready=true;entry.code=null;clearTimeout(entry.timeout);clearTimeout(entry.codeTimeout);clearTimeout(entry.probeTimeout);this.store.update(id,'status','connected');this.lifecycle(id,'ready');
     if(entry.client.kind==='baileys'){
       try{this.archive.markSync(id);this.archive.seed(id);this.archive.wake(300);}
