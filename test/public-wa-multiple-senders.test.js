@@ -49,7 +49,7 @@ async function createPreview(ctx,code='trabajo-nuevo'){
  await flow.input(actor,key,actor,{text:'Estados Unidos'});
  await flow.input(actor,key,actor,{text:'2025550147'});
  assert.equal(bot.pending.get(key).kind,'publicWaConfirm');
- assert.match(outputs.at(-1)[1],/securitywhat.app/);
+ assert.match(outputs.at(-1)[1],/whatsapp-eltx.onrender.com/);
  return {actor,key};
 }
 
@@ -68,7 +68,7 @@ test('multiple configured numbers are selectable AFTER the unchanged WhatsApp in
  assert.equal(ctx.sent.length,1);
  assert.equal(ctx.sent[0][0],ctx.second.id,'delivery must use the selected secondary account');
  assert.equal(ctx.sent[0][1],'12025550147@c.us');
- assert.match(ctx.sent[0][2],/https:\/\/securitywhat\.app\/trabajo-nuevo/);
+ assert.match(ctx.sent[0][2],/https:\/\/whatsapp-eltx\.onrender\.com\/trabajo-nuevo/);
  assert.equal(ctx.store.config().wa_public_sender_phone,undefined,'primary number remains unchanged');
  assert.equal(ctx.store.account(ctx.first.id).status,'connected');
  await ctx.flow.callback(actor,key,actor,'pwa:send-from:1');
@@ -101,8 +101,8 @@ test('admin can add a connected sender via web without replacing primary or chan
  const ctx=setup(t);
  ctx.bot.permissionFile.add('123456789');
  const panel=new WebPanel(ctx.store,ctx.accounts,ctx.bot,{
-  dir:ctx.dir,secure:false,url:'https://securitywhat.app',
-  allowedOrigins:new Set(['https://securitywhat.app'])
+  dir:ctx.dir,secure:false,url:'https://whatsapp-eltx.onrender.com',
+  allowedOrigins:new Set(['https://whatsapp-eltx.onrender.com'])
  });
  ctx.bot.webPanel=panel;
  const server=createServer((req,res)=>panel.handle(
@@ -114,7 +114,7 @@ test('admin can add a connected sender via web without replacing primary or chan
  const url='http://127.0.0.1:'+server.address().port+'/api/panel/public-wa-system-numbers';
  const admin=panel.access.login(panel.access.token('99999','login'));
  const operator=panel.access.login(panel.access.token('123456789','login'));
- const headers={Cookie:'wa_panel='+admin.secret,Origin:'https://securitywhat.app','X-Panel-CSRF':admin.csrf};
+ const headers={Cookie:'wa_panel='+admin.secret,Origin:'https://whatsapp-eltx.onrender.com','X-Panel-CSRF':admin.csrf};
  const post=(phone,h=headers)=>fetch(url,{method:'POST',headers:h,body:JSON.stringify({phone})});
  const get=(h=headers)=>fetch(url,{headers:h});
  const initial=await get();assert.equal(initial.status,200);
@@ -157,8 +157,8 @@ test('admin removes only a secondary system sender; existing account, history an
  const ctx=setup(t);confExtra(ctx);
  ctx.bot.permissionFile.add('123456789');
  const panel=new WebPanel(ctx.store,ctx.accounts,ctx.bot,{
-  dir:ctx.dir,secure:false,url:'https://securitywhat.app',
-  allowedOrigins:new Set(['https://securitywhat.app'])
+  dir:ctx.dir,secure:false,url:'https://whatsapp-eltx.onrender.com',
+  allowedOrigins:new Set(['https://whatsapp-eltx.onrender.com'])
  });
  ctx.bot.webPanel=panel;
  const server=createServer((req,res)=>panel.handle(
@@ -171,13 +171,13 @@ test('admin removes only a secondary system sender; existing account, history an
  const url='http://127.0.0.1:'+server.address().port+'/api/panel/public-wa-system-number-remove';
  const admin=panel.access.login(panel.access.token('99999','login'));
  const operator=panel.access.login(panel.access.token('123456789','login'));
- const headers={Cookie:'wa_panel='+admin.secret,Origin:'https://securitywhat.app','X-Panel-CSRF':admin.csrf};
+ const headers={Cookie:'wa_panel='+admin.secret,Origin:'https://whatsapp-eltx.onrender.com','X-Panel-CSRF':admin.csrf};
  const remove=(phone,h=headers)=>fetch(url,{method:'POST',headers:h,body:JSON.stringify({phone})});
  const before=ctx.store.config().wa_public_sender_numbers;
  ctx.flow.sender; // Initialize the existing send-history table without sending a message.
  const old=ctx.store.db.prepare('INSERT INTO wa_public_message_sends(actor,code,phone,source,created,status) VALUES(?,?,?,?,?,?)')
   .run('123456789','enlace-anterior','12025550188',ctx.second.id,Date.now()-86400000,'sent');
- assert.equal((await remove('+12025550199',{Cookie:'wa_panel='+operator.secret,Origin:'https://securitywhat.app','X-Panel-CSRF':operator.csrf})).status,403);
+ assert.equal((await remove('+12025550199',{Cookie:'wa_panel='+operator.secret,Origin:'https://whatsapp-eltx.onrender.com','X-Panel-CSRF':operator.csrf})).status,403);
  assert.equal((await remove('+12025550199',{...headers,'X-Panel-CSRF':'incorrecto'})).status,403);
  assert.equal((await remove('+12025550199',{...headers,Origin:'https://otro.example'})).status,403);
   assert.equal((await remove('+12025550999')).status,404,'unknown system numbers are rejected');
@@ -272,8 +272,8 @@ test('web shows REMOVER beside every system sender and requests confirmation',as
 test('removing the first sender preserves the second and does not restore the default',async t=>{
  const ctx=setup(t);confExtra(ctx);
  const panel=new WebPanel(ctx.store,ctx.accounts,ctx.bot,{
-  dir:ctx.dir,secure:false,url:'https://securitywhat.app',
-  allowedOrigins:new Set(['https://securitywhat.app'])
+  dir:ctx.dir,secure:false,url:'https://whatsapp-eltx.onrender.com',
+  allowedOrigins:new Set(['https://whatsapp-eltx.onrender.com'])
  });
  ctx.bot.webPanel=panel;
  const server=createServer((req,res)=>panel.handle(
@@ -285,7 +285,7 @@ test('removing the first sender preserves the second and does not restore the de
  server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>server.close());
  const base='http://127.0.0.1:'+server.address().port+'/api/panel/';
  const admin=panel.access.login(panel.access.token('99999','login'));
- const headers={Cookie:'wa_panel='+admin.secret,Origin:'https://securitywhat.app','X-Panel-CSRF':admin.csrf};
+ const headers={Cookie:'wa_panel='+admin.secret,Origin:'https://whatsapp-eltx.onrender.com','X-Panel-CSRF':admin.csrf};
  const remove=phone=>fetch(base+'public-wa-system-number-remove',{
   method:'POST',headers,body:JSON.stringify({phone})
  });

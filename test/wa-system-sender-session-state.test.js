@@ -25,8 +25,8 @@ function setup(t){
   return session;
  }};
  const panel=new WebPanel(store,accounts,bot,{
-  dir,secure:false,url:'https://securitywhat.app',
-  allowedOrigins:new Set(['https://securitywhat.app'])
+  dir,secure:false,url:'https://whatsapp-eltx.onrender.com',
+  allowedOrigins:new Set(['https://whatsapp-eltx.onrender.com'])
  });
  bot.accounts=accounts;bot.webPanel=panel;
  const web=createServer((req,res)=>panel.handle(
@@ -43,7 +43,7 @@ test('registered sender that loses its live connection stays marked linked, and 
  ctx.web.listen(0,'127.0.0.1');await once(ctx.web,'listening');t.after(()=>ctx.web.close());
  const prefix='http://127.0.0.1:'+ctx.web.address().port+'/api/panel/';
  const admin=ctx.panel.access.login(ctx.panel.access.token('99999','login'));
- const headers={Cookie:'wa_panel='+admin.secret,Origin:'https://securitywhat.app','X-Panel-CSRF':admin.csrf};
+ const headers={Cookie:'wa_panel='+admin.secret,Origin:'https://whatsapp-eltx.onrender.com','X-Panel-CSRF':admin.csrf};
  const list=async()=>{const res=await fetch(prefix+'public-wa-system-numbers',{headers});
   assert.equal(res.status,200);return (await res.json()).numbers[0];};
  const before=await list();
@@ -71,7 +71,7 @@ test('WhatsApp logout is shown as a closed session, never mislabeled as never li
  ctx.web.listen(0,'127.0.0.1');await once(ctx.web,'listening');t.after(()=>ctx.web.close());
  const prefix='http://127.0.0.1:'+ctx.web.address().port+'/api/panel/';
  const admin=ctx.panel.access.login(ctx.panel.access.token('99999','login'));
- const headers={Cookie:'wa_panel='+admin.secret,Origin:'https://securitywhat.app','X-Panel-CSRF':admin.csrf};
+ const headers={Cookie:'wa_panel='+admin.secret,Origin:'https://whatsapp-eltx.onrender.com','X-Panel-CSRF':admin.csrf};
  const list=await fetch(prefix+'public-wa-system-numbers',{headers});
  assert.equal(list.status,200);
  const data=(await list.json()).numbers[0];
@@ -98,7 +98,7 @@ test('reconnect endpoint remains admin-only and cannot recover arbitrary unconfi
  const url='http://127.0.0.1:'+ctx.web.address().port+'/api/panel/public-wa-system-number-reconnect';
  const admin=ctx.panel.access.login(ctx.panel.access.token('99999','login'));
  const operator=ctx.panel.access.login(ctx.panel.access.token('123456789','login'));
- const headers={Cookie:'wa_panel='+admin.secret,Origin:'https://securitywhat.app','X-Panel-CSRF':admin.csrf};
+ const headers={Cookie:'wa_panel='+admin.secret,Origin:'https://whatsapp-eltx.onrender.com','X-Panel-CSRF':admin.csrf};
  const call=(phone,h=headers)=>fetch(url,{method:'POST',headers:h,body:JSON.stringify({phone})});
  assert.equal((await call('+13048293582',{...headers,Cookie:'wa_panel='+operator.secret})).status,403);
  assert.equal((await call('+13048293582',{...headers,'X-Panel-CSRF':'wrong'})).status,403);

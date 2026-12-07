@@ -36,7 +36,7 @@ function fixture(){
   const labels={...publicWaCopyDefaults,buttonCubamax:'🇨🇺 Cubamax desde editor',myLinksTitle:'Enlaces desde editor'};
   const wa={
     texts:()=>labels,
-    url:code=>'https://securitywhat.app/'+encodeURIComponent(code),
+    url:code=>'https://whatsapp-eltx.onrender.com/'+encodeURIComponent(code),
     record:()=>null
   };
   const cm={

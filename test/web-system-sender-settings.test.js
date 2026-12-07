@@ -25,7 +25,7 @@ test('only admin can replace system sender with an already authorized, connected
  }
  const accounts={dir,live:new Map([[previous.id,{ready:true}],[replacement.id,{ready:false}]])};
  const panel=new WebPanel(store,accounts,bot,{dir,secure:false,
-  url:'https://securitywhat.app',allowedOrigins:new Set(['https://securitywhat.app'])});
+  url:'https://whatsapp-eltx.onrender.com',allowedOrigins:new Set(['https://whatsapp-eltx.onrender.com'])});
  bot.webPanel=panel;
  store.setConfig('wa_public_invitation_message','Texto configurado que debe quedar igual.');
  const server=createServer((req,res)=>panel.handle(req,res,new URL(req.url,'http://local').pathname,{},async request=>{
@@ -36,7 +36,7 @@ test('only admin can replace system sender with an already authorized, connected
  const base='http://127.0.0.1:'+server.address().port+'/api/panel/public-wa-system-number';
  const admin=panel.access.login(panel.access.token('99999','login'));
  const operator=panel.access.login(panel.access.token('123456789','login'));
- const headers={Cookie:'wa_panel='+admin.secret,Origin:'https://securitywhat.app','X-Panel-CSRF':admin.csrf};
+ const headers={Cookie:'wa_panel='+admin.secret,Origin:'https://whatsapp-eltx.onrender.com','X-Panel-CSRF':admin.csrf};
  const get=(h=headers)=>fetch(base,{headers:h});
  const post=(phone,h=headers)=>fetch(base,{method:'POST',headers:h,body:JSON.stringify({phone})});
  const current=await get();assert.equal(current.status,200);

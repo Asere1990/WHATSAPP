@@ -32,7 +32,7 @@ async function request(handler,initData,action='home',value='',key='',from=origi
 function fixture(){
  const dir=mkdtempSync(tmpdir()+'/wa-miniapp-admin-'),store=new Store(dir);
  const links=new PublicWhatsAppLinks(store),cm=new PublicCubamaxLinks(store,links),admin='1234512345';
- const live=new Map(),config={token,url:'https://securitywhat.app',dataDir:dir};
+ const live=new Map(),config={token,url:'https://whatsapp-eltx.onrender.com',dataDir:dir};
  const telegram={
   store,accounts:{live,dir,send:async()=>({ok:true})},config,
   publicWa:{links,cubamax:cm},
@@ -65,9 +65,9 @@ test('Admin bridge verifies Telegram signature and server-side admin role',async
  assert.equal(ok.status,200);
  assert.equal(ok.data.admin,true);
  assert.equal(ok.data.role,'admin');
- assert.equal(ok.data.links.editorWA,'https://securitywhat.app/editor?site=wa#signed-existing-panel-token');
- assert.equal(ok.data.links.editorCM,'https://securitywhat.app/editor?site=cm#signed-existing-panel-token');
- assert.equal(ok.data.links.panel,'https://securitywhat.app/panel#signed-existing-panel-token');
+ assert.equal(ok.data.links.editorWA,'https://whatsapp-eltx.onrender.com/editor?site=wa#signed-existing-panel-token');
+ assert.equal(ok.data.links.editorCM,'https://whatsapp-eltx.onrender.com/editor?site=cm#signed-existing-panel-token');
+ assert.equal(ok.data.links.panel,'https://whatsapp-eltx.onrender.com/panel#signed-existing-panel-token');
 });
 test('Safari admin password login persists securely and does not bypass Telegram role checks',async t=>{
  const oldPassword=process.env.PASSWORD;

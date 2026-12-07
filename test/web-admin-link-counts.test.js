@@ -21,8 +21,8 @@ test('admin web counts every verifiable WhatsApp, Cubamax and old link without c
  bot.associatedUsers.remember({id,first_name:'Mr',last_name:'boogie'});
  const accounts={dir,live:new Map()};
  const panel=new WebPanel(store,accounts,bot,{
-  url:'https://securitywhat.app',secure:false,dir,
-  allowedOrigins:new Set(['https://securitywhat.app'])
+  url:'https://whatsapp-eltx.onrender.com',secure:false,dir,
+  allowedOrigins:new Set(['https://whatsapp-eltx.onrender.com'])
  });
  bot.webPanel=panel;
  const photo='/portal-media/'+'a'.repeat(64)+'.png';
@@ -75,10 +75,10 @@ test('admin web counts every verifiable WhatsApp, Cubamax and old link without c
   'WhatsApp','Cubamax','WhatsApp · vinculación anterior',
   'Cubamax · vinculación anterior','Web personalizada','WhatsApp · asociado a cuenta'
  ]));
- assert.ok(links.some(link=>link.url==='https://securitywhat.app/'+String(shortWa).padStart(6,'0')));
+ assert.ok(links.some(link=>link.url==='https://whatsapp-eltx.onrender.com/'+String(shortWa).padStart(6,'0')));
  assert.ok(links.some(link=>link.url==='https://cubamax.app/'+String(shortCm).padStart(5,'0')));
  assert.ok(links.some(link=>link.url===custom.url));
- assert.ok(links.some(link=>link.url==='https://securitywhat.app/12025550123'));
+ assert.ok(links.some(link=>link.url==='https://whatsapp-eltx.onrender.com/12025550123'));
  assert.ok(!links.some(link=>link.code.includes('12025550999')),
   'unowned admin-associated link must not be attributed to Mr boogie');
  // Expiry only changes the reported state. The row and referral URL persist.

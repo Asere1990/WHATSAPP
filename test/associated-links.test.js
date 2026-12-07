@@ -18,7 +18,7 @@ test('associated links use phone-number URLs while retaining separate internal t
  const first=links.save(phone,'text','Primera información');
  assert.equal(first.phone,'12025550123');
  assert.match(first.token,/^[A-Za-z0-9_-]{43}$/);
- assert.equal(associatedUrl(first.phone),'https://securitywhat.app/12025550123');
+ assert.equal(associatedUrl(first.phone),'https://whatsapp-eltx.onrender.com/12025550123');
  assert.deepEqual(links.popup(first.token),{kind:'text',text:'Primera información'});
  const second=links.save(phone,'text','Segunda información');
  assert.equal(second.token,first.token);
@@ -75,7 +75,7 @@ test('admin bot can create, edit, clear and revoke a WhatsApp-only associated li
  assert.equal(bot.pending.get(key).phone,'12025550129');
  await flows.input(1,key,bot.pending.get(key),{text:'Información personalizada'});
  const saved=flows.links.get('12025550129');
- assert.match(sent.at(-1)[1],/https:\/\/securitywhat\.app\/12025550129/);
+ assert.match(sent.at(-1)[1],/https:\/\/whatsapp-eltx\.onrender\.com\/12025550129/);
  assert.doesNotMatch(sent.at(-1)[1],new RegExp(saved.token));
  assert.equal(bot.pending.has(key),false);
  await flows.start(1,key,'12025550129');

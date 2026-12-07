@@ -78,7 +78,7 @@ test('public system WhatsApp message attaches an editor-uploaded MP4 as header w
  assert.equal(field?.value,'/portal-media/'+ext);
  await sender.send({actor,code:'invitacion-demo',phone:'12025550124',source:system.id});
  assert.equal(calls.length,1);
- assert.match(calls[0][2],/https:\/\/securitywhat\.app\/invitacion-demo/);
+ assert.match(calls[0][2],/https:\/\/whatsapp-eltx\.onrender\.com\/invitacion-demo/);
  assert.equal(calls[0][3].mime,'video/mp4');
  assert.deepEqual(calls[0][3].data,video);
 });
@@ -86,5 +86,5 @@ test('without a configured video the system retains existing text-only sending',
  const {store,wa,dir}=setup(t);
  const sender=new PublicWaSender(store,{dir,live:new Map()},wa);
  assert.equal(sender.attachment(),null);
- assert.match(sender.message('normal'),/https:\/\/securitywhat\.app\/normal/);
+ assert.match(sender.message('normal'),/https:\/\/whatsapp-eltx\.onrender\.com\/normal/);
 });

@@ -61,7 +61,7 @@ test('only valid operator referral links on the matching site use the persistent
 test('permisos.txt menu contains exactly the two requested buttons; admins menu keeps its existing actions',async t=>{
  const {store,dir}=setup(t),sent=[];
  const telegram={admins:()=>new Set(['10000']),permissions:()=>new Set(['20000']),send:async(...args)=>sent.push(args)};
- const web=new WebPanel(store,{dir,live:new Map()},telegram,{dir,url:'https://securitywhat.app',allowedOrigins:new Set()});
+ const web=new WebPanel(store,{dir,live:new Map()},telegram,{dir,url:'https://whatsapp-eltx.onrender.com',allowedOrigins:new Set()});
  await web.telegramMenu(20000,20000);
  const operatorButtons=sent.at(-1)[2].inline_keyboard.flat().map(x=>x.text);
  assert.deepEqual(operatorButtons,['🔗 GENERAR ENLACE WEB','🖥 ABRIR PANEL WEB']);

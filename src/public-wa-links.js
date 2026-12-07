@@ -82,7 +82,7 @@ export class PublicWhatsAppLinks {
     if(value==='.'||value==='..'||reserved.has(value))throw Error('Ese código corresponde a una página existente. Elige otro.');
     return value;
   }
-  url(code){return 'https://securitywhat.app/'+encodeURIComponent(this.normalize(code));}
+  url(code){return 'https://whatsapp-eltx.onrender.com/'+encodeURIComponent(this.normalize(code));}
   record(code){if(typeof code!=='string'||!code||code.length>maxCodeLength)return null;return this.db.prepare('SELECT rowid AS link_id,* FROM wa_public_links WHERE code=?').get(code)||null;}
   byId(id){if(!/^[1-9][0-9]{0,15}$/.test(String(id||'')))return null;return this.db.prepare('SELECT rowid AS link_id,* FROM wa_public_links WHERE rowid=?').get(Number(id))||null;}
   activeId(id){const row=this.byId(id);return row?.enabled?row:null;}

@@ -217,7 +217,7 @@ test('Only WhatsApp exposes editable sharing preview image, name, slogan and des
  assert.equal(saved.dirty,true);
  assert.equal(publicSnapshot(store,'wa').revision,waBefore.revision,'draft must not be public');
  const originalMarkup='<html><head><title>WHATSAPP · Conectar mi cuenta</title></head><body>Contenido anterior</body></html>';
- assert.equal(renderWhatsAppPreview(originalMarkup,store,'https://securitywhat.app','/'),originalMarkup);
+ assert.equal(renderWhatsAppPreview(originalMarkup,store,'https://whatsapp-eltx.onrender.com','/'),originalMarkup);
  editor.publish('admin',{site:'wa',version:saved.version});
  const published=publicSnapshot(store,'wa');
  assert.equal(published.linkPreview.name,'Agencia de prueba');
@@ -225,7 +225,7 @@ test('Only WhatsApp exposes editable sharing preview image, name, slogan and des
  assert.equal(published.linkPreview.description,'Descripción que aparece bajo el eslogan.');
  assert.equal(published.linkPreview.image,image);
  assert.equal(store.config().wa_link_preview!==undefined,true);
- const html=renderWhatsAppPreview(originalMarkup,store,'https://securitywhat.app','/');
+ const html=renderWhatsAppPreview(originalMarkup,store,'https://whatsapp-eltx.onrender.com','/');
  assert.match(html,/<meta property="og:title" content="Agencia de prueba · Mi eslogan principal">/);
  assert.match(html,/<meta property="og:description" content="Descripción que aparece bajo el eslogan\.">/);
  assert.match(html,/property="og:image"/);

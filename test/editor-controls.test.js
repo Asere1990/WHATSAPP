@@ -75,7 +75,7 @@ async function editor(site='wa',{conflict=false,dirty=false}={}){
  const doc={body:{dataset:{},classList:{add(){},remove(){},toggle(){}}},getElementById:$,createElement:tag=>mockElement(tag)};
  const context={
   window:{addEventListener:(type,fn)=>{listeners[type]=fn;}},
-  document:doc,location:{hash:'',search:'?site='+site,pathname:'/editor',origin:'https://securitywhat.app'},
+  document:doc,location:{hash:'',search:'?site='+site,pathname:'/editor',origin:'https://whatsapp-eltx.onrender.com'},
   history:{replaceState(){}},URLSearchParams,fetch,
   confirm:text=>{confirmations.push(text);return true;},console,
  };

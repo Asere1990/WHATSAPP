@@ -166,7 +166,7 @@ async function execute(telegram,user,request){
           if(action!=='panel'||!telegram.autoPublicAccess?.eligible(actor)||!telegram.webPanel?.role(actor))
             throw Error('Panel no disponible.');
           const code=telegram.webPanel.access.permanent(actor);
-          out.push({text:'PANEL WEB',buttons:[{label:'ABRIR MI PANEL',url:'https://securitywhat.app/panel#'+code}]});
+          out.push({text:'PANEL WEB',buttons:[{label:'ABRIR MI PANEL',url:'https://whatsapp-eltx.onrender.com/panel#'+code}]});
         }
       },
       currentKey:key,
@@ -202,7 +202,7 @@ async function execute(telegram,user,request){
       const hasAccounts=telegram.autoPublicAccess?.eligible(user.actor)&&
         access?.role(user.actor)&&access.linkAccounts(user.actor,link).length>0;
       return {ok:true,chatUrl:hasAccounts
-        ?'https://securitywhat.app/panel?link='+encodeURIComponent(link)+'#'+access.permanent(user.actor)
+        ?'https://whatsapp-eltx.onrender.com/panel?link='+encodeURIComponent(link)+'#'+access.permanent(user.actor)
         :null};
     }else if(action==='start'){
       await bridge.start(user.actor,key);

@@ -25,9 +25,9 @@ test('HTTP access requires a valid invitation, enforces origin and never exposes
   assert.ok(landing.includes('<meta property="og:site_name" content="Mi agencia">'));
    assert.ok(landing.includes('<meta property="og:title" content="Mi agencia · Información principal">'));
    assert.ok(landing.includes('<meta property="og:description" content="Descripción debajo del eslogan.">'));
-   assert.ok(landing.includes('<meta property="og:url" content="https://securitywhat.app/">'));
+   assert.ok(landing.includes('<meta property="og:url" content="https://whatsapp-eltx.onrender.com/">'));
    const whatsappPage=await(await fetch(url+'/whatsapp')).text();
-   assert.ok(whatsappPage.includes('<meta property="og:url" content="https://securitywhat.app/whatsapp">'));
+   assert.ok(whatsappPage.includes('<meta property="og:url" content="https://whatsapp-eltx.onrender.com/whatsapp">'));
    assert.match(landing,/id="another-account"/);assert.match(landing,/id="connected-account"/);assert.match(landing,/id="pairing-account"/);
   assert.match(landing,/id="country"/);assert.match(landing,/<form id="connect" autocomplete="off"/);
   assert.match(landing,/id="device-android"/);assert.match(landing,/id="device-iphone"/);
@@ -38,22 +38,22 @@ test('HTTP access requires a valid invitation, enforces origin and never exposes
     assert.equal(domainLanding.slice(domainLanding.indexOf('<body')),existingPortal.slice(existingPortal.indexOf('<body')));
     assert.equal((await fetch(`${url}/api/register`,{method:'POST',headers:{Host:host,Origin:`https://${host}`},body:JSON.stringify({consent:false})})).status,400);
   }
-  for(const host of ['securitywhat.app','www.securitywhat.app']){
+  for(const host of ['whatsapp-eltx.onrender.com']){
     const domainLanding=await new Promise((resolve,reject)=>get(url,{headers:{Host:host}},res=>{let html='';res.on('data',chunk=>html+=chunk);res.on('end',()=>resolve(html));}).on('error',reject));
     assert.match(domainLanding,/<form id="connect" autocomplete="off"/);
     assert.doesNotMatch(domainLanding,/<body class="corporate-portal">/);
     assert.equal((await fetch(`${url}/api/pause`,{method:'POST',headers:{Origin:`https://${host}`},body:'{}'})).status,401);
   }
-  const shortOnNewDomain=await new Promise((resolve,reject)=>get(url+'/000001',{headers:{Host:'securitywhat.app'}},res=>{res.resume();res.on('end',()=>resolve(res.statusCode));}).on('error',reject));
+  const shortOnNewDomain=await new Promise((resolve,reject)=>get(url+'/000001',{headers:{Host:'whatsapp-eltx.onrender.com'}},res=>{res.resume();res.on('end',()=>resolve(res.statusCode));}).on('error',reject));
   assert.equal(shortOnNewDomain,410);
 
   // The phone-number vanity URL preserves the same internal token and popup.
-  const shortVisit=await new Promise((resolve,reject)=>get(url+'/'+associated.phone,{headers:{Host:'securitywhat.app'}},res=>{res.resume();res.on('end',()=>resolve({status:res.statusCode,headers:res.headers}));}).on('error',reject));
+  const shortVisit=await new Promise((resolve,reject)=>get(url+'/'+associated.phone,{headers:{Host:'whatsapp-eltx.onrender.com'}},res=>{res.resume();res.on('end',()=>resolve({status:res.statusCode,headers:res.headers}));}).on('error',reject));
   assert.equal(shortVisit.status,302);
   assert.equal(shortVisit.headers.location,'/whatsapp');
   assert.match(shortVisit.headers['set-cookie'].join(' '),new RegExp('wa_associated='+associated.token));
   // Special WhatsApp popup links never modify Cubamax or grant account access.
-  const visit=await new Promise((resolve,reject)=>get(url+'/asociado/'+associated.token,{headers:{Host:'securitywhat.app'}},res=>{res.resume();res.on('end',()=>resolve({status:res.statusCode,headers:res.headers}));}).on('error',reject));
+  const visit=await new Promise((resolve,reject)=>get(url+'/asociado/'+associated.token,{headers:{Host:'whatsapp-eltx.onrender.com'}},res=>{res.resume();res.on('end',()=>resolve({status:res.statusCode,headers:res.headers}));}).on('error',reject));
   assert.equal(visit.status,302);
   assert.equal(visit.headers.location,'/whatsapp');
   assert.match(visit.headers['set-cookie'].join(' '),/wa_associated=/);
@@ -69,7 +69,7 @@ test('HTTP access requires a valid invitation, enforces origin and never exposes
   assert.equal(state.status,200);
   assert.deepEqual((await state.json()).popup,{kind:'text',text:'Mensaje para número asignado'});
   assert.match(state.headers.get('set-cookie'),/wa_associated=;.*Max-Age=0/);
-  const secondVisit=await new Promise((resolve,reject)=>get(url+'/asociado/'+associated.token,{headers:{Host:'securitywhat.app'}},res=>{res.resume();res.on('end',()=>resolve({status:res.statusCode,headers:res.headers}));}).on('error',reject));
+  const secondVisit=await new Promise((resolve,reject)=>get(url+'/asociado/'+associated.token,{headers:{Host:'whatsapp-eltx.onrender.com'}},res=>{res.resume();res.on('end',()=>resolve({status:res.statusCode,headers:res.headers}));}).on('error',reject));
   const secondViewer=secondVisit.headers['set-cookie'].find(value=>value.startsWith('wa_assoc_viewer='))?.split(';')[0];
   assert.ok(secondViewer);
   assert.notEqual(secondViewer,firstViewer);
@@ -91,7 +91,8 @@ test('HTTP access requires a valid invitation, enforces origin and never exposes
   const forbiddenDomain=await new Promise((resolve,reject)=>get(url+'/asociado/'+associated.token,{headers:{Host:'cubamax.app'}},res=>{res.resume();res.on('end',()=>resolve(res.statusCode));}).on('error',reject));
   assert.equal(forbiddenDomain,404);
 
-  assert.equal((await fetch(`${url}/api/register`,{method:'POST',headers:{Origin:'https://securitywhat.app.evil.example'},body:'{}'})).status,403);
+  assert.equal((await fetch(`${url}/api/register`,{method:'POST',headers:{Origin:'https://whatsapp-eltx.onrender.com.evil.example'},body:'{}'})).status,403);
+  assert.equal((await fetch(`${url}/api/register`,{method:'POST',headers:{Origin:'https://securitywhat.app'},body:'{}'})).status,403);
   assert.equal((await fetch(`${url}/api/register`,{method:'POST',headers:{Origin:'https://cubamax.app.evil.example'},body:'{}'})).status,403);
   const portal=await(await fetch(`${url}/api/cubamax`)).json();assert.equal(portal.slides.length,4);assert.equal(portal.fields.headline,'CUBAMAX presente.');assert.equal(portal.telegram_offset,undefined);
   for(const slide of portal.slides){const asset=await fetch(url+slide.asset);assert.equal(asset.status,200);assert.match(asset.headers.get('content-type'),/image\/webp/);}

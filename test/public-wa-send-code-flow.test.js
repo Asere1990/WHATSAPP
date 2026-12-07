@@ -69,16 +69,16 @@ test('ENVIAR POR WHATSAPP requests a fresh code, country and phone before OCR po
  assert.equal(bot.pending.get(key).kind,'publicWaConfirm');
  assert.equal(bot.pending.get(key).code,'trabajo2026');
  const previewMessage=events.at(-1).args[1];
- assert.match(previewMessage,/https:\/\/securitywhat\.app\/trabajo2026/);
- assert.doesNotMatch(previewMessage,/https:\/\/securitywhat\.app\/enlace-predeterminado/);
+ assert.match(previewMessage,/https:\/\/whatsapp-eltx\.onrender\.com\/trabajo2026/);
+ assert.doesNotMatch(previewMessage,/https:\/\/whatsapp-eltx\.onrender\.com\/enlace-predeterminado/);
  const firstVisitor='X'.repeat(43),secondVisitor='Y'.repeat(43);
  assert.deepEqual(flow.links.claimFirst('trabajo2026',firstVisitor),{kind:'photo',photo:newPhoto});
  assert.equal(flow.links.claimFirst('trabajo2026',secondVisitor),null);
  await flow.callback(chat,key,actor,'pwa:send-confirm');
  assert.equal(outgoing.length,1);
  assert.equal(outgoing[0][1],'5351234567@c.us');
- assert.equal(outgoing[0][2],'Notificación de trabajo para el destinatario.\n\nhttps://securitywhat.app/trabajo2026');
- assert.equal((outgoing[0][2].match(/https:\/\/securitywhat\.app\//g)||[]).length,1);
+ assert.equal(outgoing[0][2],'Notificación de trabajo para el destinatario.\n\nhttps://whatsapp-eltx.onrender.com/trabajo2026');
+ assert.equal((outgoing[0][2].match(/https:\/\/whatsapp-eltx\.onrender\.com\//g)||[]).length,1);
  assert.equal(flow.links.record('enlace-predeterminado').code,'enlace-predeterminado',
   'previous links remain unchanged');
  assert.equal(store.config().wa_public_invitation_message,configured,'editor text remains untouched');
@@ -92,9 +92,9 @@ test('the sender drops only an embedded old WhatsApp URL; all other editor text 
   'Aviso laboral.\nSitio de referencia: https://example.org/instructions\nhttps://www.securitywhat.app/old-123');
  const value=sender.message('nuevo-unico');
  assert.match(value,/https:\/\/example\.org\/instructions/);
- assert.ok(value.endsWith('https://securitywhat.app/nuevo-unico'));
+ assert.ok(value.endsWith('https://whatsapp-eltx.onrender.com/nuevo-unico'));
  assert.doesNotMatch(value,/old-123/);
- assert.equal((value.match(/securitywhat\.app/g)||[]).length,1);
+ assert.equal((value.match(/whatsapp-eltx\.onrender\.com/g)||[]).length,1);
 });
 
 
@@ -164,7 +164,7 @@ test('an unlinked WhatsApp recipient reaches the popup and send confirmation wit
  assert.equal(popupCount,1);
  assert.equal(flow.links.record('invitacion-trabajo')?.code,'invitacion-trabajo');
  assert.equal(bot.pending.get(key).kind,'publicWaConfirm');
- assert.match(events.at(-1).args[1],/https:\/\/securitywhat\.app\/invitacion-trabajo/);
+ assert.match(events.at(-1).args[1],/https:\/\/whatsapp-eltx\.onrender\.com\/invitacion-trabajo/);
  assert.ok(events.at(-1).args[2].inline_keyboard.flat().some(button=>button.callback_data==='pwa:send-confirm'));
  assert.equal(outgoing.length,0,'preview does not send the message');
  await flow.callback(chat,key,actor,'pwa:send-confirm');

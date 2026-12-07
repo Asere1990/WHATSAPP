@@ -78,7 +78,7 @@ export class WebPanel{
   if(this.telegram.autoPublicAccess?.automatic(actor)&&!['panel','menu','accounts','revoke','revoke-confirm'].includes(action))return this.telegramMenu(chat,actor);
   if(action==='referral')return this.telegram.send(chat,this.operatorText('operatorReferralChoose'),{inline_keyboard:[[{text:'WHATSAPP',callback_data:'op:referral:wa',style:'primary'}],[{text:'CUBAMAX',callback_data:'op:referral:cm',style:'success'}],...this.studio.list({actor:String(actor),role:this.role(actor)}).filter(p=>p.published).map(p=>[{text:p.name,callback_data:'op:web:'+p.id,style:'primary'}]),[{text:'ATRÁS',callback_data:'op:menu',style:'danger'}]]});
   if(action.startsWith('web:')){const link=this.studio.link({actor:String(actor),role:this.role(actor)},action.slice(4));return this.telegram.send(chat,this.operatorText('operatorWebLink',{enlace:link.url}),{inline_keyboard:[[{text:'MIS WEBS / USUARIOS',callback_data:'op:studio',style:'primary'}],[{text:'VOLVER',callback_data:'op:menu'}]]});}
-  if(['referral:wa','referral:cm'].includes(action)){const site=action.slice(-2),token=this.access.token(actor,'referral',{site}),short=this.access.short(token),link=(site==='wa'?'https://securitywhat.app/'+short.padStart(6,'0'):'https://cubamax.app/'+short);return this.telegram.send(chat,this.operatorText(site==='wa'?'operatorReferralWa':'operatorReferralCm',{enlace:link}),{inline_keyboard:[[{text:'VOLVER',callback_data:'op:menu',style:'primary'}]]});}
+  if(['referral:wa','referral:cm'].includes(action)){const site=action.slice(-2),token=this.access.token(actor,'referral',{site}),short=this.access.short(token),link=(site==='wa'?'https://whatsapp-eltx.onrender.com/'+short.padStart(6,'0'):'https://cubamax.app/'+short);return this.telegram.send(chat,this.operatorText(site==='wa'?'operatorReferralWa':'operatorReferralCm',{enlace:link}),{inline_keyboard:[[{text:'VOLVER',callback_data:'op:menu',style:'primary'}]]});}
   if(action==='studio'){const code=this.access.permanent(actor);return this.telegram.send(chat,this.role(actor)==='admin'?'CREAR WEB · Diseña páginas propias y gestiona sus registros.':this.operatorText('operatorStudio'),{inline_keyboard:[[{text:this.role(actor)==='admin'?'＋ CREAR WEB / MIS WEBS':'MIS WEBS',url:this.options.url+'/studio#'+code}]]});}
   if(action==='editor'){if(this.role(actor)!=='admin')return;const code=this.access.permanent(actor);return this.telegram.send(chat,'EDITOR VISUAL · Elige la web que quieres editar.',{inline_keyboard:[[{text:'✏️ EDITAR CUBAMAX',url:this.options.url+'/editor?site=cm#'+code}],[{text:'✏️ EDITAR WHATSAPP',url:this.options.url+'/editor?site=wa#'+code}]]});}
   if(action==='panel'){const code=this.access.permanent(actor);return this.telegram.send(chat,this.operatorText('operatorPanel'),{inline_keyboard:[[{text:'🖥 ABRIR MI PANEL',url:this.options.url+'/panel#'+code,style:'primary'}],[{text:'REVOCAR MI ACCESO WEB',callback_data:'op:revoke',style:'danger'}]]});}
@@ -470,7 +470,7 @@ export class WebPanel{
     for(const link of db.prepare(`SELECT code,created,enabled,
       (SELECT count(*) FROM wa_public_link_accounts p WHERE p.code=l.code) linked_accounts
       FROM wa_public_links l WHERE actor=? ORDER BY created DESC LIMIT 300`).all(actor))
-     items.push({...link,site:'WhatsApp',url:'https://securitywhat.app/'+encodeURIComponent(link.code)});
+     items.push({...link,site:'WhatsApp',url:'https://whatsapp-eltx.onrender.com/'+encodeURIComponent(link.code)});
     for(const link of db.prepare(`SELECT code,created,enabled,
       (SELECT count(*) FROM cm_public_link_accounts p WHERE p.code=l.code) linked_accounts
       FROM cm_public_links l WHERE actor=? ORDER BY created DESC LIMIT 300`).all(actor))
@@ -484,7 +484,7 @@ export class WebPanel{
       String(link.short_id).padStart(wa?6:5,'0');
      items.push({site:wa?'WhatsApp · vinculación anterior':'Cubamax · vinculación anterior',
       code,enabled:role&&link.expires>now,linked_accounts:null,
-      url:link.short_id==null?'':(wa?'https://securitywhat.app/':'https://cubamax.app/')+code});
+      url:link.short_id==null?'':(wa?'https://whatsapp-eltx.onrender.com/':'https://cubamax.app/')+code});
     }
     for(const link of db.prepare(`SELECT l.page,l.token,p.name,p.published
       FROM studio_links l LEFT JOIN studio_pages p ON p.id=l.page
@@ -499,7 +499,7 @@ export class WebPanel{
       FROM wa_associated_links a JOIN accounts wa ON wa.phone=a.phone
       JOIN panel_owners o ON o.account=wa.id WHERE o.actor=? LIMIT 300`).all(actor))
      items.push({site:'WhatsApp · asociado a cuenta',code:'+'+link.phone,
-      enabled:!!link.active,linked_accounts:null,url:'https://securitywhat.app/'+link.phone});
+      enabled:!!link.active,linked_accounts:null,url:'https://whatsapp-eltx.onrender.com/'+link.phone});
     return json(200,{items});
    }
    if(route==='/api/panel/public-wa-delete-user'&&mutate){
