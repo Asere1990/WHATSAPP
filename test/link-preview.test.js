@@ -27,7 +27,7 @@ test('The edited image, name, slogan, and description appear in WhatsApp Open Gr
  assert.match(home,/<meta property="og:site_name" content="Mi empresa">/);
  assert.match(home,/<meta property="og:title" content="Mi empresa · Atención y servicios">/);
  assert.match(home,/<meta property="og:description" content="Asistencia a través de nuestro portal\.">/);
- assert.match(home,new RegExp('og:image" content="https://securitywhat\\.app/portal-media/'+'a'.repeat(64)+'\\.jpg"'));
+ assert.match(home,new RegExp('og:image" content="https://whatsapp-eltx\\.onrender\\.com/portal-media/'+'a'.repeat(64)+'\\.jpg"'));
  assert.match(home,/<meta name="twitter:card" content="summary_large_image">/);
  assert.match(home,/<meta property="og:url" content="https:\/\/whatsapp-eltx\.onrender\.com\/">/);
  assert.match(home,/<h1>Contenido original<\/h1>/,'landing-page contents must remain unchanged');
