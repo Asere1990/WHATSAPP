@@ -175,7 +175,7 @@ solo lugar.</h1><p id="hero-description" class="description">Crea, comparte y ad
 <script>
 (function(){
 'use strict';
-var apiUrl='https://securitywhat.app/api/miniapp';
+var apiUrl='https://whatsapp-eltx.onrender.com/api/miniapp';
 var tg=window.Telegram&&window.Telegram.WebApp;
 var initData=tg&&tg.initData||'';
 var state={links:[],labels:{},media:{},pending:null,messages:[],tab:'home',busy:false,totalLinks:0,moreLinks:false,createdLink:null};
@@ -199,7 +199,7 @@ async function applyCardMedia(media){
   const relative=String(media?.[key]||'');
   if(!/^\/portal-media\/[a-f0-9]{64}\.(?:png|jpg|gif|webp)$/.test(relative))
     return {id:id,src:'',ok:false};
-  const src='https://securitywhat.app'+relative;
+  const src='https://whatsapp-eltx.onrender.com'+relative;
   const current=$(id);
   if(current.dataset.loaded===src&&current.complete&&current.naturalWidth>0)
     return {id:id,src:src,ok:true};
