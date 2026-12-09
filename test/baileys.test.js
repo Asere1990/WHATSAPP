@@ -488,7 +488,7 @@ test('completed ordinary visual backups remain available after individual remote
  store.db.prepare('UPDATE accounts SET confirmed=1 WHERE id=?').run(a.id);
  store.update(a.id,'status','connected');
  const ready=new Set();
- const client=new BaileysClient({store,id:a.id,phone:a.phone,privateChatsOnly:true,persistentRecovery:true,socketFactory:fake.make,completedMedia:key=>ready.has(key)});
+ const client=new BaileysClient({store,id:a.id,phone:a.phone,pair:true,privateChatsOnly:true,persistentRecovery:true,socketFactory:fake.make,completedMedia:key=>ready.has(key)});
  t.after(()=>client.destroy());
  await client.initialize();
  const sock=fake.sockets[0],media=(id,type='imageMessage')=>raw(id,{message:{[type]:{fileLength:5,mimetype:type==='imageMessage'?'image/jpeg':'video/mp4'}}});
