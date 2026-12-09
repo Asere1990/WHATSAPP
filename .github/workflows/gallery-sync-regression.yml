@@ -1,7 +1,7 @@
 name: Gallery synchronization regression
 on:
   push:
-    branches: [review/gallery-sync-lanes-20261208]
+    branches: [review/gallery-sync-lanes-20261208, review/gallery-completed-backups-20261209]
   pull_request:
     paths:
       - src/offline-media.js

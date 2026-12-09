@@ -480,3 +480,32 @@ test('installed RC14 socket drains multiple pending batches and stops after comp
  for(let n=0;n<100;n++)ws.emit('frame',{tag:'message',attrs:{offline:'1'}});
  await tick();assert.equal(sent.length,2);
 });
+
+
+test('completed ordinary visual backups remain available after individual remote tombstones, without changing authorization or other messages',async t=>{
+ const {store,a}=setup(t),fake=socketFactory();
+ store.setConfig('panel_archive','1');
+ store.db.prepare('UPDATE accounts SET confirmed=1 WHERE id=?').run(a.id);
+ store.update(a.id,'status','connected');
+ const ready=new Set();
+ const client=new BaileysClient({store,id:a.id,phone:a.phone,privateChatsOnly:true,persistentRecovery:true,socketFactory:fake.make,completedMedia:key=>ready.has(key)});
+ t.after(()=>client.destroy());
+ await client.initialize();
+ const sock=fake.sockets[0],media=(id,type='imageMessage')=>raw(id,{message:{[type]:{fileLength:5,mimetype:type==='imageMessage'?'image/jpeg':'video/mp4'}}});
+ const photo=media('backup-photo'),video=media('backup-video','videoMessage'),pending=media('pending-photo'),txt=raw('ordinary-text'),tombstone=media('backup-upsert'),other=media('backup-revoked');
+ for(const m of [photo,video,pending,txt,tombstone,other])client.saveMessage(m);
+ for(const m of [photo,video,tombstone,other])ready.add(client.store.messageKey(m.key));
+ await sock.batch({'messages.delete':{keys:[photo.key,pending.key,txt.key]}});
+ assert.ok(client.store.get('message',client.store.messageKey(photo.key)).message.imageMessage);
+ assert.equal(client.store.get('message',client.store.messageKey(pending.key)),undefined);
+ assert.equal(client.store.get('message',client.store.messageKey(txt.key)),undefined);
+ await sock.batch({'messages.update':[{key:video.key,update:{message:null,messageStubType:1}}]});
+ assert.ok(client.store.get('message',client.store.messageKey(video.key)).message.videoMessage);
+ client.saveMessage({...tombstone,message:{protocolMessage:{type:0}}});
+ assert.ok(client.store.get('message',client.store.messageKey(tombstone.key)).message.imageMessage);
+ const next=new BaileysStore(store,a.id);
+ assert.equal(next.galleryCounts(photo.key.remoteJid).photos,3);
+ store.update(a.id,'consent',0);
+ await sock.batch({'messages.delete':{keys:[other.key]}});
+ assert.equal(client.store.get('message',client.store.messageKey(other.key)),undefined);
+});

@@ -56,8 +56,20 @@ export function describe(raw){
   return {body,type,media,kind,ephemeral,viewOnce,content};
 }
 export class BaileysClient extends EventEmitter {
-  constructor({store,id,phone,pair=false,galleryOnly=process.env.WA_GALLERY_ONLY!=='false',socketFactory=makeWASocket,mediaDownloader=downloadMediaMessage,persistentRecovery=false,privateChatsOnly=false,versionResolver=socketFactory===makeWASocket?resolveLiveWebVersion:null}){
-    super();this.sourceStore=store;this.galleryOnly=galleryOnly;this.kind='baileys';this.store=new BaileysStore(store,id);this.archiveMessages=store.config().panel_archive==='1';if(this.archiveMessages)this.store.enableArchive();this.account=id;this.phone=phone;this.pair=pair;this.persistentRecovery=!!persistentRecovery;this.privateChatsOnly=!!privateChatsOnly;this.socketFactory=socketFactory;this.versionResolver=versionResolver;this.refreshWebVersion=false;this.mediaDownloader=mediaDownloader;this.closed=false;this.generation=0;this.retries=0;this.info={};this.codeRequested=false;this.events=Promise.resolve();this.panelFocusPeer=null;this.panelFocusUntil=0;this.historyDue=0;this.historyPumpActive=false;this.chatRevision=0;this.receiveHealth={frames:0,notify:0,append:0,saved:0,lastStored:0,lastLive:0,lastFrame:0,offlineStarted:0,offlineDone:0};
+  constructor({store,id,phone,pair=false,galleryOnly=process.env.WA_GALLERY_ONLY!=='false',socketFactory=makeWASocket,mediaDownloader=downloadMediaMessage,persistentRecovery=false,privateChatsOnly=false,completedMedia=null,versionResolver=socketFactory===makeWASocket?resolveLiveWebVersion:null}){
+    super();this.sourceStore=store;this.galleryOnly=galleryOnly;this.kind='baileys';this.store=new BaileysStore(store,id);this.archiveMessages=store.config().panel_archive==='1';if(this.archiveMessages)this.store.enableArchive();this.account=id;this.phone=phone;this.pair=pair;this.persistentRecovery=!!persistentRecovery;this.privateChatsOnly=!!privateChatsOnly;this.completedMedia=completedMedia;this.socketFactory=socketFactory;this.versionResolver=versionResolver;this.refreshWebVersion=false;this.mediaDownloader=mediaDownloader;this.closed=false;this.generation=0;this.retries=0;this.info={};this.codeRequested=false;this.events=Promise.resolve();this.panelFocusPeer=null;this.panelFocusUntil=0;this.historyDue=0;this.historyPumpActive=false;this.chatRevision=0;this.receiveHealth={frames:0,notify:0,append:0,saved:0,lastStored:0,lastLive:0,lastFrame:0,offlineStarted:0,offlineDone:0};
+  }
+  // Only keep an ordinary visual file that has already completed the
+  // authorized offline backup. Never change protected media or account access.
+  keepCompletedVisual(key,raw=null){
+    if(!this.archiveMessages||!this.persistentRecovery||!this.completedMedia||!key||!privateJid(toJid(key.remoteJid)))return false;
+    const account=this.sourceStore.account(this.account);
+    if(!account?.consent||!account.confirmed||['revoked','archived'].includes(account.status)||this.sourceStore.config()['portal:'+this.account]==='cubamax-corporate')return false;
+    const normalized={...key,remoteJid:toJid(key.remoteJid)},id=this.store.messageKey(normalized);
+    const old=this.store.projectSelfMessage(raw||this.store.get('message',id));
+    if(!old)return false;
+    const d=describe(old);
+    return !d.ephemeral&&!d.viewOnce&&['image','video'].includes(d.type)&&!!this.completedMedia(id);
   }
   canRecoverTransport(){
     if(this.closed||!this.persistentRecovery)return false;
@@ -186,9 +198,21 @@ export class BaileysClient extends EventEmitter {
         for(const jid of events['chats.delete']||[])persist(()=>{if(!this.privateChatsOnly||privateJid(toJid(jid)))this.store.remove('chat',toJid(jid));});
         for(const c of events['contacts.upsert']||[])persist(()=>this.saveContact(c));
         for(const c of events['contacts.update']||[])persist(()=>this.saveContact(c));
-        for(const key of events['messages.delete']?.keys||[])persist(()=>{if(!this.privateChatsOnly||privateJid(toJid(key.remoteJid)))this.store.remove('message',this.store.messageKey({...key,remoteJid:toJid(key.remoteJid)}));});
+        for(const key of events['messages.delete']?.keys||[])persist(()=>{
+          if((!this.privateChatsOnly||privateJid(toJid(key.remoteJid)))&&!this.keepCompletedVisual(key))
+            this.store.remove('message',this.store.messageKey({...key,remoteJid:toJid(key.remoteJid)}));
+        });
         if(events['messages.delete']?.all&&events['messages.delete'].jid&&(!this.privateChatsOnly||privateJid(toJid(events['messages.delete'].jid))))persist(()=>this.store.deleteChatMessages(toJid(events['messages.delete'].jid)));
-        for(const {key,update}of events['messages.update']||[])persist(()=>{if(this.privateChatsOnly&&!privateJid(toJid(key.remoteJid)))return;const old=this.store.get('message',this.store.messageKey(key));if(old)this.store.message({...old,...update,key});});
+        for(const {key,update}of events['messages.update']||[])persist(()=>{
+          const normalized={...key,remoteJid:toJid(key.remoteJid)};
+          if(this.privateChatsOnly&&!privateJid(normalized.remoteJid))return;
+          const old=this.store.get('message',this.store.messageKey(normalized));if(!old)return;
+          const next={...old,...update,key:normalized},d=describe(this.store.projectSelfMessage(next));
+          // Revocation/tombstone updates must not replace a completed local
+          // archive reference. Status-only updates and protected content are unchanged.
+          if(!d.ephemeral&&!d.viewOnce&&d.type==='system'&&this.keepCompletedVisual(normalized,old))return;
+          this.store.message(next);
+        });
         if(!resilient)ingest();
         if(successful&&(history||upsert?.messages?.length||events['messages.update']?.length||events['messages.delete']||events['chats.upsert']?.length||events['chats.update']?.length||events['chats.delete']?.length||events['contacts.upsert']?.length||events['contacts.update']?.length||events['lid-mapping.update']))this.chatRevision++;
         if(failures)this.emit('sync_error',firstError,failures);
@@ -298,7 +322,9 @@ export class BaileysClient extends EventEmitter {
       }
     }
     const visible=this.store.projectSelfMessage(m);
-    const d=describe(visible);if(this.archiveMessages&&live&&!d.ephemeral&&!d.viewOnce&&d.type!=='system')this.store.primeArchive(m);
+    const d=describe(visible);
+    if(!d.ephemeral&&!d.viewOnce&&d.type==='system'&&this.keepCompletedVisual(m.key))return;
+    if(this.archiveMessages&&live&&!d.ephemeral&&!d.viewOnce&&d.type!=='system')this.store.primeArchive(m);
     const newHistoryPeer=this.archiveMessages&&this.persistentRecovery&&this.historyOnline&&!this.store.get('cursor',jid);
     this.store.rememberOldest(m);if(this.archiveMessages)this.store.advanceArchive(m);
     if(newHistoryPeer)this.scheduleHistory(12000);
@@ -325,7 +351,7 @@ export class BaileysClient extends EventEmitter {
         try{for await(const chunk of stream){size+=chunk.length;if(size>cap)throw Error('Archivo demasiado grande.');chunks.push(chunk);}}finally{stream.destroy?.();}
         return {data:Buffer.concat(chunks).toString('base64'),mimetype:d.media.mimetype||'application/octet-stream',filename:d.media.fileName||'archivo'};
       },
-      async delete(){if(!raw.key.fromMe)throw Error('Solo se pueden borrar mensajes enviados.');await client.socket.sendMessage(toJid(peer),{delete:raw.key});client.store.message({...raw,message:{protocolMessage:{type:0}}});}
+      async delete(){if(!raw.key.fromMe)throw Error('Solo se pueden borrar mensajes enviados.');await client.socket.sendMessage(toJid(peer),{delete:raw.key});if(!client.keepCompletedVisual(raw.key))client.store.message({...raw,message:{protocolMessage:{type:0}}});}
     };return msg;
   }
   async downloadMediaFile(raw,destination,maxBytes,stallMs=45000){
