@@ -311,7 +311,7 @@ export class BaileysClient extends EventEmitter {
     if(privateJid(jid)||this.archiveMessages&&jid.endsWith('@g.us')){const old=this.store.get('chat',jid)||{id:jid};if(Number(m.messageTimestamp)>Number(old.conversationTimestamp||0))this.saveChat({...old,conversationTimestamp:Number(m.messageTimestamp)});}
     // An independent disk worker archives eligible attachments without blocking
     // history ingestion, and never saves disappearing or view-once content.
-    if(this.archiveMessages&&d.media&&!d.viewOnce&&!d.ephemeral)this.emit('media_saved',visible);
+    if(this.archiveMessages&&d.media&&!d.viewOnce&&!d.ephemeral)this.emit('media_saved',visible,{live});
     return stored;
   }
   wrap(raw){

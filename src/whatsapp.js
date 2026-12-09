@@ -162,9 +162,9 @@ export class Accounts {
     const entry={client,code:null,expires:0,ready:false,chain:Promise.resolve(),pending:0,pairing:!!pair};
     this.live.set(id,entry);this.store.update(id,'status','connecting');this.lifecycle(id,pair?'baileys_pairing_started':'baileys_restore_started');
     client.on('history_saved',()=>{if(this.live.get(id)===entry){this.archive.markSync(id);this.metadataRecovery.wake(1800);}});
-    client.on('media_saved',raw=>{
+    client.on('media_saved',(raw,options)=>{
       if(this.live.get(id)!==entry)return;
-      try{this.archive.track(id,raw);}catch(error){
+      try{this.archive.track(id,raw,options);}catch(error){
         console.error('WHATSAPP: archive_track_failed',String(error.code||error.message||'error').slice(0,80));
       }
     });

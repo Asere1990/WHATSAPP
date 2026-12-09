@@ -27,19 +27,23 @@ export class OfflineMediaArchive{
     created INTEGER NOT NULL,updated INTEGER NOT NULL,
     PRIMARY KEY(account,message));
     CREATE INDEX IF NOT EXISTS offline_media_due ON offline_media(account,status,next_try,created);`);
+  // Additive migration: existing archive rows and stored files are unchanged.
+  if(!this.db.prepare('PRAGMA table_info(offline_media)').all().some(c=>c.name==='priority'))
+   this.db.exec('ALTER TABLE offline_media ADD COLUMN priority INTEGER NOT NULL DEFAULT 0');
   this.accounts=null;this.timer=null;this.timerAt=0;this.busy=false;this.closed=false;
   this.focusAccount=null;this.focusPeer=null;this.roundRobin=0;this.seedIds=new Set();
   this.maxFileBytes=Math.max(1,Math.min(500,Number(process.env.OFFLINE_MEDIA_MAX_MB)||150))*MB;
   this.quotaBytes=Math.max(1,Math.min(1000,Number(process.env.OFFLINE_MEDIA_QUOTA_GB)||40))*GB;
   this.fileSize=this.db.prepare('SELECT COALESCE(SUM(bytes),0) AS bytes FROM offline_media WHERE status=?');
-  this.newTask=this.db.prepare(`INSERT OR IGNORE INTO offline_media
-   (account,message,peer,status,created,updated) VALUES(?,?,?,'pending',?,?)`);
-  this.due=this.db.prepare(`SELECT account,message,peer,attempts FROM offline_media
-   WHERE account=? AND status IN ('pending','retry') AND next_try<=?
+  this.newTask=this.db.prepare(`INSERT INTO offline_media
+   (account,message,peer,status,created,updated,priority) VALUES(?,?,?,'pending',?,?,?)
+   ON CONFLICT(account,message) DO UPDATE SET priority=MAX(priority,excluded.priority)`);
+  this.due=this.db.prepare(`SELECT account,message,peer,attempts,priority FROM offline_media
+   WHERE account=? AND status IN ('pending','retry') AND next_try<=? AND priority=?
      AND (peer LIKE '%@s.whatsapp.net' OR peer LIKE '%@lid')
-   ORDER BY CASE WHEN peer=? THEN 0 ELSE 1 END,created DESC LIMIT 1`);
+   ORDER BY CASE WHEN peer=? THEN 0 ELSE 1 END,created DESC LIMIT 8`);
   this.read=this.db.prepare('SELECT * FROM offline_media WHERE account=? AND message=?');
-  this.pending=new Map();
+  this.pending=new Map();this.reserved=new Map();this.workers=new Map();
  }
  attach(accounts){this.accounts=accounts;}
  allowed(id){
@@ -63,7 +67,7 @@ export class OfflineMediaArchive{
    return {path:filename,size:stat.size,mime:safeMime(row.mime),name:fileName(row.filename)};
   }catch{return null;}
  }
- track(account,raw){
+ track(account,raw,{live=false}={}){
   if(this.closed||!this.allowed(account)||!raw?.key?.id||!privateMediaPeer(raw.key.remoteJid))return false;
   // Normal media follow the unchanged fast path. Only an uncommon
   // device-sent envelope requires checking authenticated own-chat IDs.
@@ -72,8 +76,9 @@ export class OfflineMediaArchive{
   const d=describe(visible);
   if(!mediaTypes.has(d.type)||!d.media||d.ephemeral||d.viewOnce)return false;
   const key=JSON.stringify([raw.key.remoteJid,raw.key.id,!!raw.key.fromMe,raw.key.participant||'']),now=Date.now();
-  this.newTask.run(account,key,String(raw.key.remoteJid),now,now);
-  this.wake(1500);
+  const priority=live&&['image','video'].includes(d.type)?1:0;
+  this.newTask.run(account,key,String(raw.key.remoteJid),now,now,priority);
+  this.wake(0);
   return true;
  }
  focus(account,peer){
@@ -127,14 +132,15 @@ export class OfflineMediaArchive{
    this.pump().catch(error=>console.error('WHATSAPP: archive_worker_error',error.code||error.message||'error'));
   },ms);this.timer.unref?.();
  }
- budget(expected=0){
+ budget(expected=0,exclude=null){
   try{
    const disk=statfsSync(this.dir);
    const total=Number(disk.blocks)*Number(disk.bsize);
    const available=Number(disk.bavail)*Number(disk.bsize);
    const reserve=Math.max(128*MB,Math.min(512*MB,total*.08));
    const used=Number(this.fileSize.get('ready')?.bytes||0);
-   return available-expected>reserve&&used+expected<=this.quotaBytes;
+   const reserved=[...this.reserved.entries()].reduce((sum,[key,bytes])=>sum+(key===exclude?0:bytes),0);
+   return available-reserved-expected>reserve&&used+reserved+expected<=this.quotaBytes;
   }catch{return false;}
  }
  setStatus(row,status,extra={}){
@@ -146,23 +152,26 @@ export class OfflineMediaArchive{
  async obtain(account,message,raw,client){
   if(!this.allowed(account))throw Error('Cuenta no autorizada.');
   const existing=this.info(account,message);if(existing)return existing;
+  const key=account+':'+message;
+  if(this.pending.has(key))return this.pending.get(key);
+  if(this.pending.size>=4)throw Error('Hay varias descargas activas. Inténtalo nuevamente.');
   const d=describe(raw);
   if(!d.media||!mediaTypes.has(d.type)||d.ephemeral||d.viewOnce)throw Error('Archivo no disponible para guardar.');
   const row=this.read.get(account,message)||{
    account,message,peer:raw.key.remoteJid,bytes:0,attempts:0,next_try:0
   };
-  if(!this.read.get(account,message))this.newTask.run(account,message,row.peer,Date.now(),Date.now());
+  if(!this.read.get(account,message))this.newTask.run(account,message,row.peer,Date.now(),Date.now(),0);
   const declared=Number(d.media.fileLength||0);
   if(declared>this.maxFileBytes){
    this.setStatus(row,'oversize',{next_try:0});
    throw Error('Archivo superior al límite de caché multimedia.');
   }
-  if(!this.budget(declared||this.maxFileBytes)){
+  const reservation=declared||this.maxFileBytes;
+  if(!this.budget(reservation)){
    this.setStatus(row,'retry',{next_try:Date.now()+300000});
    throw Error('Espacio de almacenamiento reservado. Amplía el disco o revisa la capacidad.');
   }
-  const key=account+':'+message;
-  if(this.pending.has(key))return this.pending.get(key);
+  this.reserved.set(key,reservation);
   const job=(async()=>{
    const filename=this.keyFile(account,message),folder=path.dirname(filename);
    mkdirSync(folder,{recursive:true,mode:0o700});
@@ -184,7 +193,7 @@ export class OfflineMediaArchive{
     const stat=statSync(temp);
     if(!stat.isFile()||stat.size===0||stat.size>this.maxFileBytes)throw Error('Archivo incompleto o demasiado grande.');
     if(!this.allowed(account))throw Error('Cuenta revocada durante la descarga.');
-    if(!this.budget(stat.size))throw Error('No queda espacio reservado para guardar el archivo.');
+    if(!this.budget(stat.size,key))throw Error('No queda espacio reservado para guardar el archivo.');
     renameSync(temp,filename);
     this.setStatus(row,'ready',{bytes:stat.size,mime:safeMime(output.mime||d.media.mimetype),
      filename:fileName(output.name||d.media.fileName||d.type),attempts:0,next_try:0});
@@ -198,7 +207,7 @@ export class OfflineMediaArchive{
    }
   })();
   this.pending.set(key,job);
-  try{return await job;}finally{this.pending.delete(key);}
+  try{return await job;}finally{this.pending.delete(key);this.reserved.delete(key);this.wake(0);}
  }
  async onDemand(account,message,raw,client){
   return this.obtain(account,message,raw,client);
@@ -206,43 +215,47 @@ export class OfflineMediaArchive{
  async pump(){
   if(this.busy||this.closed)return;
   this.busy=true;
-  let indexed=false,downloaded=false;
+  let indexed=false;
   try{
-   // Re-index existing history in short, resumable batches before fetching.
    const seed=[...this.seedIds].find(id=>this.allowed(id));
    if(seed){this.seed(seed);indexed=true;}
-   const entries=[...(this.accounts?.live||new Map()).entries()]
-    .filter(([id,entry])=>entry?.ready&&this.allowed(id));
-   if(!entries.length)return;
-   const ids=entries.map(([id])=>id);
+   const ids=[...(this.accounts?.live||new Map()).entries()]
+    .filter(([id,entry])=>entry?.ready&&entry.client&&this.allowed(id)).map(([id])=>id);
+   if(!ids.length)return;
    const prioritized=this.focusAccount&&ids.includes(this.focusAccount)?[this.focusAccount]:[];
    const candidates=[...prioritized,...ids.slice(this.roundRobin%ids.length),...ids.slice(0,this.roundRobin%ids.length)]
     .filter((id,index,list)=>list.indexOf(id)===index);
    this.roundRobin++;
-   for(const account of candidates){
-    const row=this.due.get(account,Date.now(),account===this.focusAccount?this.focusPeer||'':'');
-    if(!row)continue;
-    const db=new BaileysStore(this.store,account);
-    const raw=db.projectSelfMessage(db.get('message',row.message));
-    if(!raw||describe(raw).ephemeral||describe(raw).viewOnce){
-     this.setStatus(row,'unavailable',{next_try:0});continue;
+   // Reserve separate bounded lanes for live visual media and historical recovery.
+   // Leave one global slot available for an explicit request from the panel.
+   for(const [priority,limit]of [[1,2],[0,1]]){
+    let active=[...this.workers.values()].filter(p=>p===priority).length;
+    for(const account of candidates){
+     if(active>=limit||this.pending.size>=3)break;
+     const rows=this.due.all(account,Date.now(),priority,account===this.focusAccount?this.focusPeer||'':'');
+     for(const row of rows){
+      if(active>=limit||this.pending.size>=3)break;
+      const key=account+':'+row.message;
+      if(this.pending.has(key)||this.workers.has(key))continue;
+      const db=new BaileysStore(this.store,account);
+      const raw=db.projectSelfMessage(db.get('message',row.message));
+      if(!raw||describe(raw).ephemeral||describe(raw).viewOnce){
+       this.setStatus(row,'unavailable',{next_try:0});continue;
+      }
+      this.workers.set(key,priority);active++;
+      void this.obtain(account,row.message,raw,this.accounts.live.get(account).client).catch(error=>{
+       console.warn('WHATSAPP: archive_media_retry',JSON.stringify({
+        status:row.status,error:String(error.code||error.name||'DOWNLOAD_FAILED').slice(0,50)
+       }));
+      }).finally(()=>{this.workers.delete(key);this.wake(0);});
+     }
     }
-    try{await this.obtain(account,row.message,raw,this.accounts.live.get(account).client);}
-    catch(error){
-     // Do not log private media or message identifiers. Retrying is persisted.
-     console.warn('WHATSAPP: archive_media_retry',JSON.stringify({
-       status:row.status,error:String(error.code||error.name||'DOWNLOAD_FAILED').slice(0,50)
-     }));
-    }
-    downloaded=true;
-    break;
    }
   }finally{
    this.busy=false;
-   if(!this.closed){
-    // Prioritize efficient catch-up without flooding the WhatsApp transport.
-    this.wake(indexed?400:downloaded?2500:18000);
-   }
+   // New arrivals and completed transfers wake the worker; idle polling is
+   // only a fallback for scheduled retries and reconnections.
+   if(!this.closed)this.wake(indexed?20:18000);
   }
  }
  async shutdown(){
