@@ -1,0 +1,26 @@
+name: Gallery synchronization regression
+on:
+  push:
+    branches: [review/gallery-sync-lanes-20261208]
+  pull_request:
+    paths:
+      - src/offline-media.js
+      - src/baileys.js
+      - src/whatsapp.js
+      - public/panel.js
+      - test/offline-media-lanes.test.js
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm run check && node --check src/offline-media.js
+      - run: node --test test/offline-media-lanes.test.js test/gallery-media-stats.test.js test/panel-priority-ui.test.js test/panel.test.js test/baileys.test.js
+      - run: npm test
