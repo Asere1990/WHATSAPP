@@ -1,3 +1,4 @@
+import {isCubamasOrigin,serveCubamas} from './cubamas-public.js';
 import {welcomeIdentity} from './welcome-popup.js';
 import {operatorPopupForReferral} from './operator-referral-popup.js';
 import {AssociatedLinkCounts} from './associated-link-counts.js';
@@ -24,10 +25,10 @@ const dir=process.env.DATA_DIR||'./data',store=new Store(dir);
 initializeSystemNumber(store);
 const welcomeTokens=welcomeIdentity(store);
 const url=(process.env.PUBLIC_URL||process.env.RENDER_EXTERNAL_URL||'http://localhost:10000').replace(/\/$/,'');
-const cubamaxHosts=new Set(['cubamas.co','www.cubamas.co']);
+
 const whatsappHosts=new Set(['whatsapp-eltx.onrender.com']);
 const whatsappUrl='https://whatsapp-eltx.onrender.com';
-const allowedOrigins=new Set([url,...[...cubamaxHosts,...whatsappHosts].map(host=>'https://'+host)]);
+const allowedOrigins=new Set([url,whatsappUrl].filter(origin=>!isCubamasOrigin(origin)));
 const secure=url.startsWith('https://');
 const panel=process.env.CHATS||process.env.ADMIN_CHAT_ID;
 const telegram=new Telegram(store,{token:process.env.TOKEN,admins:process.env.ADMIN_IDS,panel,storage:process.env.ALMACEN,url:whatsappUrl,dataDir:dir});
@@ -36,7 +37,8 @@ const adminMiniAppBridge=createAdminMiniAppBridge(telegram);
 const accounts=new Accounts(store,dir,(...args)=>telegram.notify(...args));accounts.linkNotice=(...args)=>telegram.notifyLinkEvent(...args);telegram.accounts=accounts;
 const linkCounters=new AssociatedLinkCounts(store);
 const publicWaLinks=telegram.publicWa.links;
-const publicCmLinks=telegram.publicWa.cubamax;
+// Initialize the existing tables used to validate previous permissions.
+void telegram.publicWa.cubamax;
 const cookieRef=req=>(req.headers.cookie||'').split(';').map(v=>v.trim()).find(v=>v.startsWith('wa_referral='))?.slice(12)||'';
 const webPanel=new WebPanel(store,accounts,telegram,{url:whatsappUrl,secure,allowedOrigins,dir});telegram.webPanel=webPanel;
 const publicAccess=new PublicWaAutomaticAccess(store,telegram.permissionFile);
@@ -65,6 +67,13 @@ async function body(req,max=4000){let data='';for await(const chunk of req){data
 const rates=new Map();
 function rate(key,max){const now=Date.now();let r=rates.get(key);if(!r||now-r.since>60000){r={since:now,n:0};rates.set(key,r);}return ++r.n<=max;}
 const server=http.createServer(async(req,res)=>{
+  // Resolve the public domain before looking at any referral, cookie, panel or API route.
+  if(serveCubamas(req,res))return;
+  if(isCubamasOrigin(req.headers.origin)){
+    res.writeHead(403,{...security,'Content-Type':'text/plain; charset=utf-8'});
+    res.end('Origen no autorizado.');
+    return;
+  }
   const route=new URL(req.url,'http://local').pathname;
   const sessionCookie=req.headers['x-portal']==='cubamax-corporate'?'cubamax_session':'wa_session';
   const json=(status,data,extra={})=>{res.writeHead(status,{...security,'Content-Type':'application/json',...extra});res.end(JSON.stringify(data));};
@@ -97,21 +106,6 @@ const server=http.createServer(async(req,res)=>{
         res.end();return;
       }
     }
-    // Cubamax public codes have their own domain and do not use the
-    // WhatsApp sender or first-visitor popup photo mechanism.
-    if(req.method==='GET'&&cubamaxHosts.has(linkHost)&&/^\/[^/]+$/.test(route)){
-      const code=decodeURIComponent(route.slice(1)).normalize('NFKC').toLowerCase();
-      const existing=publicCmLinks.record(code);
-      if(existing){
-        if(!existing.enabled)return json(410,{error:'Este enlace fue revocado.'});
-        const flags='; HttpOnly; SameSite=Lax; Path=/'+(secure?'; Secure':'');
-        res.writeHead(302,{...security,'Set-Cookie':[
-          'cm_public_ref='+existing.link_id+'; Max-Age=3600'+flags,
-          'wa_referral=; Max-Age=0'+flags
-        ],Location:'/cubamax?enlace=1'});
-        res.end();return;
-      }
-    }
     if(legacyAssociated||phoneAssociated){
       if(!whatsappHosts.has(linkHost))return json(404,{error:'No encontrado.'});
       const associated=legacyAssociated
@@ -129,11 +123,10 @@ const server=http.createServer(async(req,res)=>{
     if(route.startsWith('/api/web/'))return webPanel.studio.public(req,res,route,security,body);
     if(req.method==='GET'&&(route==='/web/reset'||/^\/web\/[a-f0-9]{16}\/[\w-]{43}$/.test(route))){res.writeHead(200,{...security,'Content-Type':'text/html; charset=utf-8'});return res.end(readFileSync(new URL('../public/studio-page.html',import.meta.url)));}
     if(req.method==='GET'&&route==='/editor/preview'){const secret=(req.headers.cookie||'').split(';').map(v=>v.trim()).find(v=>v.startsWith('wa_panel='))?.slice(9),session=webPanel.access.session(secret);if(!session)return json(401,{error:'Abre el editor desde Telegram.'});if(session.role!=='admin')return json(403,{error:'Solo administradores.'});const html=webPanel.editor.preview(session.actor,new URL(req.url,'http://local').searchParams.get('site'),publicBuild);res.writeHead(200,{...security,'Content-Security-Policy':security['Content-Security-Policy'].replace("frame-ancestors 'none'","frame-ancestors 'self'"),'X-Frame-Options':'SAMEORIGIN','Content-Type':'text/html; charset=utf-8'});return res.end(html);}
-    if(route.startsWith('/api/panel/')||route.startsWith('/vincular/')||req.method==='GET'&&/^\/\d{5,15}$/.test(route)&&(cubamaxHosts.has((req.headers.host||'').toLowerCase().split(':')[0])||whatsappHosts.has((req.headers.host||'').toLowerCase().split(':')[0])))return webPanel.handle(req,res,route,security,body);
+    if(route.startsWith('/api/panel/')||route.startsWith('/vincular/')||req.method==='GET'&&/^\/\d{5,15}$/.test(route)&&whatsappHosts.has(linkHost))return webPanel.handle(req,res,route,security,body);
     if(req.method==='GET'&&publicFiles[route]){
-      const host=(req.headers.host||'').toLowerCase().split(':')[0];
-      const [file,type]=publicFiles[route==='/'&&cubamaxHosts.has(host)?'/cubamax':route];res.writeHead(200,{...security,'Content-Type':type});const bytes=readFileSync(new URL(`../public/${file}`,import.meta.url));
-      if(file==='cubamax.html'||file==='index.html'){const snapshot=publicSnapshot(store,file==='cubamax.html'?'cm':'wa');const html=file==='cubamax.html'?renderCubamaxPreview(bytes.toString(),store,cubamaxHosts.has(host)?'https://cubamas.co':url,route):bytes.toString();const ref=webPanel.referral(req);const escape=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));let rendered=renderPublicContent(html,snapshot,publicBuild);if(file==='index.html')rendered=renderWhatsAppPreview(rendered,store,whatsappUrl,route);if(ref&&file==='cubamax.html'){rendered=rendered.replace(/<body\b/,`<body data-link-ref="${escape(cookieRef(req))}"`);const note=`Esta cuenta quedará asociada a ${escape(ref.name)} (Telegram ${escape(ref.actor)}) y podrá ser revisada por ese usuario y por los administradores del sistema.`;rendered=rendered.replace(/(<button[^>]*id="connect-button")/,`<p class="note">${note}</p>$1`).replace('Puedes revocar la vinculación desde WhatsApp.</p>',`Puedes revocar la vinculación desde WhatsApp.</p><p>${note}</p>`);}if(ref&&file==='index.html')rendered=rendered.replace(/<body\b/,`<body data-link-ref="${escape(cookieRef(req))}"`);
+      const [file,type]=publicFiles[route];res.writeHead(200,{...security,'Content-Type':type});const bytes=readFileSync(new URL(`../public/${file}`,import.meta.url));
+      if(file==='cubamax.html'||file==='index.html'){const snapshot=publicSnapshot(store,file==='cubamax.html'?'cm':'wa');const html=file==='cubamax.html'?renderCubamaxPreview(bytes.toString(),store,url,route):bytes.toString();const ref=webPanel.referral(req);const escape=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));let rendered=renderPublicContent(html,snapshot,publicBuild);if(file==='index.html')rendered=renderWhatsAppPreview(rendered,store,whatsappUrl,route);if(ref&&file==='cubamax.html'){rendered=rendered.replace(/<body\b/,`<body data-link-ref="${escape(cookieRef(req))}"`);const note=`Esta cuenta quedará asociada a ${escape(ref.name)} (Telegram ${escape(ref.actor)}) y podrá ser revisada por ese usuario y por los administradores del sistema.`;rendered=rendered.replace(/(<button[^>]*id="connect-button")/,`<p class="note">${note}</p>$1`).replace('Puedes revocar la vinculación desde WhatsApp.</p>',`Puedes revocar la vinculación desde WhatsApp.</p><p>${note}</p>`);}if(ref&&file==='index.html')rendered=rendered.replace(/<body\b/,`<body data-link-ref="${escape(cookieRef(req))}"`);
         if(file==='cubamax.html'&&operatorDialogMarkup&&
            operatorPopupForReferral(store,ref,ref?webPanel.role(ref.actor):null,'cm')){
           rendered=rendered.replace('</head>','<link rel="stylesheet" href="/welcome-popup.css"><script src="/welcome-popup.js" defer></script></head>')
@@ -241,14 +234,6 @@ const server=http.createServer(async(req,res)=>{
       const refCode=(req.headers.cookie||'').split(';').map(v=>v.trim()).find(v=>v.startsWith('wa_public_ref='))?.slice('wa_public_ref='.length)||'';
       if(refCode){const publicRef=publicWaLinks.activeId(refCode);if(publicRef)publicWaLinks.attach(publicRef.code,a.id);}
       const corporate=input.portal==='cubamax-corporate',services={money:'Recibir dinero',combo:'Recibir combo',packages:'Recibir paquetes',topup:'Recarga móvil'};
-      if(corporate){
-        const cmRef=(req.headers.cookie||'').split(';').map(v=>v.trim())
-          .find(v=>v.startsWith('cm_public_ref='))?.slice('cm_public_ref='.length)||'';
-        if(cmRef){
-          const publicRef=publicCmLinks.activeId(cmRef);
-          if(publicRef)publicCmLinks.attach(publicRef.code,a.id);
-        }
-      }
       const corporateService=corporate?services[input.service]:null;
       if(corporate){store.setConfig(`portal:${a.id}`,'cubamax-corporate');store.audit(a.id,'corporate-consent-v1');if(corporateService)store.audit(a.id,`corporate-service:${input.service}`);}
       const current=accounts.live.get(a.id);

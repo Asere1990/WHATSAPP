@@ -32,11 +32,26 @@ test('HTTP access requires a valid invitation, enforces origin and never exposes
   assert.match(landing,/id="country"/);assert.match(landing,/<form id="connect" autocomplete="off"/);
   assert.match(landing,/id="device-android"/);assert.match(landing,/id="device-iphone"/);
   for(const host of ['cubamas.co','www.cubamas.co']){
-    const domainLanding=await new Promise((resolve,reject)=>get(url,{headers:{Host:host}},res=>{let text='';res.on('data',chunk=>text+=chunk);res.on('end',()=>resolve(text));}).on('error',reject));
-    assert.match(domainLanding,/<body class="corporate-portal">/);
-    const existingPortal=await(await fetch(`${url}/cubamax`)).text();
-    assert.equal(domainLanding.slice(domainLanding.indexOf('<body')),existingPortal.slice(existingPortal.indexOf('<body')));
-    assert.equal((await fetch(`${url}/api/register`,{method:'POST',headers:{Host:host,Origin:`https://${host}`},body:JSON.stringify({consent:false})})).status,400);
+    const view=(path,method='GET')=>new Promise((resolve,reject)=>{
+      const r=get(url+path,{method,headers:{Host:host,Origin:'https://'+host,Cookie:'wa_referral=private-example'}},res=>{
+        let text='';res.on('data',chunk=>text+=chunk);
+        res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,text}));
+      });
+      r.on('error',reject);
+    });
+    const first=await view('/');
+    assert.equal(first.status,200);
+    assert.match(first.text,/Mis cuentas/);
+    assert.doesNotMatch(first.text,/private-example|<form|<input|<script|corporate-portal/);
+    for(const path of ['/','/00001','/miweb2026?next=private-example']){
+      const page=await view(path);
+      assert.equal(page.text,first.text);
+      assert.equal(page.headers['set-cookie'],undefined);
+      assert.equal(page.headers.location,undefined);
+    }
+    assert.equal((await view('/api/panel/me')).status,404);
+    assert.equal((await view('/api/register','POST')).status,405);
+    assert.equal((await fetch(url+'/api/register',{method:'POST',headers:{Origin:'https://'+host},body:'{}'})).status,403);
   }
   for(const host of ['whatsapp-eltx.onrender.com']){
     const domainLanding=await new Promise((resolve,reject)=>get(url,{headers:{Host:host}},res=>{let html='';res.on('data',chunk=>html+=chunk);res.on('end',()=>resolve(html));}).on('error',reject));
